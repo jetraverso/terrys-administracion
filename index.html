@@ -770,7 +770,7 @@ button.wcal-d{cursor:pointer} button.wcal-d:hover{filter:brightness(1.18)}
 const SUPABASE_URL='https://cgkpklimplpedgxbgzvu.supabase.co';
 const SUPABASE_KEY='sb_publishable_yG1hrdoynoxBBYh9LX7QpA_we_bb_qC';
 
-const VERSION='3.33';
+const VERSION='3.34';
 
 /* Solapas. Para sumar otra sociedad con la misma planilla, agregá una línea
    con otro "empresa". Las solapas de otro tipo se agregan más adelante. */
@@ -1299,7 +1299,7 @@ async function renderWeb(){
     const tot=[`${act.length} reserva${act.length===1?'':'s'}`,med?`☀️ ${med} p.`:'',noc?`🌙 ${noc} p.`:''].filter(Boolean).join(' · ');
     return `<tr class="wdia${d<hoy?' d-pas':d===hoy?' d-hoy':''}" data-w-dia="${d}"><td colspan="6">${esc(fechaLargaW(d))}${d===hoy?' · <b>hoy</b>':''}<span>${tot}</span></td></tr>`+l.map(r=>{
       const hora=String(r.hora).slice(0,5);
-      const txt=`¡Hola ${r.nombre}! Te confirmamos la reserva en Terry's Burgers para el ${fechaLargaW(r.fecha)} a las ${hora}, ${r.personas} ${r.personas>1?'personas':'persona'}. ¡Te esperamos! 🍔`;
+      const txt=`¡Hola ${r.nombre}! Te confirmamos la reserva en Terry's Burgers para el ${fechaLargaW(r.fecha)} a las ${hora}, ${r.personas} ${r.personas>1?'personas':'persona'}. ¡Te esperamos! 🍔${r.codigo?`\n\nSi al final no podés venir, cancelala acá: https://terrysburgers.com/cancelar/?c=${r.codigo}`:''}`;
       // color: gris = cancelada/rechazada · rojo = ya pasó · naranja = pendiente · verde = confirmada
       const col=resOculta(r)?null:resPasada(r,lim)?['r-pas','Pasada']:r.estado==='pendiente'?['r-pend','Pendiente']:['r-conf','Confirmada'];
       return `<tr class="w-${r.estado}${col?' wres '+col[0]:''}">

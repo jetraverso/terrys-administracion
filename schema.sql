@@ -4761,3 +4761,169 @@ begin
 end;
 $$;
 revoke all on function public.web_avisar() from public, anon, authenticated;
+
+-- =====================================================================
+-- PARTE 35 · El cliente cancela su reserva desde un link
+-- · Cada reserva tiene un código propio, difícil de adivinar (reservas.codigo).
+-- · El WhatsApp de confirmación (admin y update.terrysburgers.com) lleva el link
+--   https://terrysburgers.com/cancelar/?c=<código>.
+-- · web_reserva_ver(código): la página muestra la reserva (solo el primer nombre,
+--   día, hora, personas y estado; nunca teléfono ni email).
+-- · web_cancelar_reserva(código): la pasa a «cancelada» si estaba pendiente o
+--   confirmada y todavía no llegó su hora. Queda estado_por = 'cliente (web)'.
+--   Avisa al local: ntfy (sin nombre ni teléfono, abre la reserva en update) y mail
+--   (con los datos completos, a la dirección de Reservas → Avisos).
+-- =====================================================================
+
+-- 1) Código por reserva: 10 caracteres sin letras que se confunden (sin 0/O, 1/I).
+create or replace function public._codigo_reserva()
+returns text
+language plpgsql
+volatile
+set search_path = public
+as $$
+declare
+  abc constant text := 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  b bytea := extensions.gen_random_bytes(10);
+  s text := '';
+begin
+  for i in 0..9 loop
+    s := s || substr(abc, (get_byte(b, i) % 32) + 1, 1);
+  end loop;
+  return s;
+end;
+$$;
+
+alter table public.reservas add column if not exists codigo text;
+update public.reservas set codigo = public._codigo_reserva() where codigo is null;
+alter table public.reservas alter column codigo set default public._codigo_reserva();
+create unique index if not exists reservas_codigo_uq on public.reservas (codigo);
+
+-- 2) Ver la reserva desde la página de cancelar.
+create or replace function public._reserva_publica(r public.reservas)
+returns jsonb
+language sql
+stable
+set search_path = public
+as $$
+  select jsonb_build_object(
+    'nombre', split_part(btrim(r.nombre), ' ', 1),
+    'fecha', r.fecha,
+    'hora', to_char(r.hora, 'HH24:MI'),
+    'personas', r.personas,
+    'estado', r.estado,
+    'puede_cancelar', r.estado in ('pendiente', 'confirmada')
+                      and (r.fecha + r.hora) > (now() at time zone 'Europe/Madrid'));
+$$;
+revoke all on function public._reserva_publica(public.reservas) from public, anon, authenticated;
+
+create or replace function public.web_reserva_ver(p_codigo text)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+declare r public.reservas;
+begin
+  if p_codigo is null or p_codigo !~ '^[A-Z0-9]{10}$' then
+    raise exception 'código inválido' using errcode = '22023';
+  end if;
+  select * into r from public.reservas where codigo = p_codigo;
+  if not found then raise exception 'no existe' using errcode = 'P0002'; end if;
+  return public._reserva_publica(r);
+end;
+$$;
+revoke all on function public.web_reserva_ver(text) from public;
+grant execute on function public.web_reserva_ver(text) to anon, authenticated;
+
+-- 3) Cancelar.
+create or replace function public.web_cancelar_reserva(p_codigo text)
+returns jsonb
+language plpgsql
+volatile
+security definer
+set search_path = public
+as $$
+declare
+  r     public.reservas;
+  a     public.web_avisos;
+  v_dia text;
+  v_pers text;
+  v_mail text;
+begin
+  if p_codigo is null or p_codigo !~ '^[A-Z0-9]{10}$' then
+    raise exception 'código inválido' using errcode = '22023';
+  end if;
+  select * into r from public.reservas where codigo = p_codigo for update;
+  if not found then raise exception 'no existe' using errcode = 'P0002'; end if;
+  if not (public._reserva_publica(r) ->> 'puede_cancelar')::boolean then
+    return public._reserva_publica(r);          -- ya cancelada, rechazada o pasada: no cambia nada
+  end if;
+
+  update public.reservas
+     set estado = 'cancelada', actualizada = now(), estado_por = 'cliente (web)'
+   where id = r.id
+   returning * into r;
+
+  -- Avisos al local (si fallan, la cancelación queda igual).
+  begin
+    v_pers := r.personas || case when r.personas = 1 then ' persona' else ' personas' end;
+    select * into a from public.web_avisos where id = 1;
+    if a.ntfy_tema is not null and coalesce(a.reservas, true) then
+      perform public._aviso_ntfy(a.ntfy_tema, 'Reserva CANCELADA por el cliente',
+        public._dia_corto(r.fecha) || ' · ' || to_char(r.hora, 'HH24:MI') || ' · ' || v_pers,
+        'x', 4, 'https://update.terrysburgers.com/?reserva=' || r.id);
+    end if;
+    v_dia := (array['domingo','lunes','martes','miércoles','jueves','viernes','sábado'])[extract(dow from r.fecha)::int + 1]
+             || ' ' || extract(day from r.fecha)::int || ' de '
+             || (array['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre'])[extract(month from r.fecha)::int];
+    v_mail := nullif(btrim(coalesce(r.email, '')), '');
+    perform public._mail_local(
+      'Reserva CANCELADA por el cliente · ' || public._dia_corto(r.fecha) || ' ' || to_char(r.hora, 'HH24:MI') || ' · ' || v_pers || ' · ' || r.nombre,
+      '<!doctype html><html><head><meta charset="utf-8"></head><body style="margin:0;padding:24px 12px;background:#f2f2f2;font-family:Helvetica,Arial,sans-serif;color:#111">'
+      || '<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center">'
+      || '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:520px;background:#fff;border-radius:10px;overflow:hidden">'
+      || '<tr><td style="background:#b42318;padding:16px 24px;color:#fff;font-size:18px;font-weight:bold;letter-spacing:1px">RESERVA CANCELADA POR EL CLIENTE</td></tr>'
+      || '<tr><td style="padding:22px 24px 6px"><div style="font-size:22px;font-weight:bold;text-transform:capitalize">' || public._html(v_dia) || '</div>'
+      || '<div style="font-size:20px;margin-top:4px">' || to_char(r.hora, 'HH24:MI') || ' · <b>' || v_pers || '</b></div></td></tr>'
+      || '<tr><td style="padding:10px 24px 4px;font-size:15px"><b>' || public._html(r.nombre) || '</b> · <a href="tel:' || public._html(r.telefono) || '" style="color:#111">' || public._html(r.telefono) || '</a></td></tr>'
+      || '<tr><td style="padding:14px 24px 22px;font-size:13px;color:#777">Reserva nº ' || r.id || '. La canceló desde el link del WhatsApp de confirmación; ya figura como Cancelada en el admin y en el iPad.</td></tr>'
+      || '</table></td></tr></table></body></html>',
+      v_mail, r.id);
+  exception when others then
+    raise warning 'aviso de cancelación de la reserva % no enviado: %', r.id, sqlerrm;
+  end;
+
+  return public._reserva_publica(r);
+end;
+$$;
+revoke all on function public.web_cancelar_reserva(text) from public;
+grant execute on function public.web_cancelar_reserva(text) to anon, authenticated;
+
+-- 4) La página del iPad (update.terrysburgers.com) también recibe el código, para el link.
+create or replace function public.chequeos_reservas(p_dias int default 30)
+returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare
+  hoy date := (now() at time zone 'Europe/Madrid')::date;
+  r   jsonb;
+begin
+  if not public.premios_es_staff() then raise exception 'Sin permiso'; end if;
+  if to_regclass('public.reservas') is null then return '[]'::jsonb; end if;
+  execute $q$
+    select coalesce(jsonb_agg(jsonb_build_object(
+        'id', id, 'fecha', fecha, 'hora', to_char(hora, 'HH24:MI'), 'personas', personas,
+        'nombre', nombre, 'telefono', telefono, 'comentario', comentario, 'estado', estado,
+        'nota', nota, 'creada', creada, 'actualizada', actualizada, 'estado_por', estado_por,
+        'codigo', codigo)
+        order by fecha, hora, id), '[]'::jsonb)
+      from public.reservas
+     where fecha between $1 and $1 + $2
+  $q$ into r using hoy, least(greatest(coalesce(p_dias, 30), 1), 90);
+  return r;
+end $$;
+revoke execute on function public.chequeos_reservas(int) from public, anon;
+grant  execute on function public.chequeos_reservas(int) to authenticated;
+
+-- Comprobación: tiene que devolver 0 (todas las reservas con código).
+select count(*) as reservas_sin_codigo from public.reservas where codigo is null;
