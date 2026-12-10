@@ -332,7 +332,7 @@ const HTML=`
   <div class="cards" id="sCards"></div>
   <div class="tblwrap"><table class="tbl" id="sTbl"></table></div>
   <div class="sfoot"><span class="msg" id="sMsg"></span></div>
-  <p class="hint">Por hora: se paga la tarifa por cada hora del mes. Sueldo mensual: se paga el sueldo fijo y se muestra a cuánto sale la hora según lo trabajado. "Ajuste de horas" suma o resta horas (por ejemplo, -2 o 3,5). "Extra €" suma o resta un importe fijo (un adelanto en negativo, un plus en positivo). Todo se guarda solo.</p>
+  <p class="hint">El modo, la tarifa y el sueldo valen desde el mes en que los cambiás: los meses anteriores quedan como estaban. Por hora: se paga la tarifa por cada hora del mes. Sueldo mensual: se paga el sueldo fijo y se muestra a cuánto sale la hora según lo trabajado. "Ajuste de horas" suma o resta horas (por ejemplo, -2 o 3,5). "Extra €" suma o resta un importe fijo (un adelanto en negativo, un plus en positivo). Todo se guarda solo.</p>
 </section>
 
 <section class="view" id="v-fichajes">
@@ -565,7 +565,7 @@ function mergeConfig(c){
   out.contarReales=!!c.contarReales;
   out.fotos=c.fotos!==false;
   if(c.alarmas&&typeof c.alarmas==='object'){ out.alarmas.on=!!c.alarmas.on; for(const s of ['m','n']) if(c.alarmas[s]) Object.assign(out.alarmas[s],c.alarmas[s]); if(typeof c.alarmas.gracia==='number') out.alarmas.gracia=c.alarmas.gracia; }
-  if(c.pagos&&typeof c.pagos==='object'){ out.pagos=Object.assign({base:'turno',recargo:0,emp:{}},clon(c.pagos)); if(!out.pagos.emp||typeof out.pagos.emp!=='object') out.pagos.emp={}; }
+  if(c.pagos&&typeof c.pagos==='object'){ out.pagos=Object.assign({base:'turno',recargo:0,emp:{}},clon(c.pagos)); if(!out.pagos.emp||typeof out.pagos.emp!=='object') out.pagos.emp={}; if(!out.pagos.hist||typeof out.pagos.hist!=='object') out.pagos.hist={}; }
   return out;
 }
 
@@ -606,11 +606,14 @@ function resumenPago(emp,fechas,base){
     r.min+=mn; if(esFestivo(f)) r.festMin+=mn;}
   return r;
 }
-const pagoDe=id=>Object.assign({modo:'hora',tarifa:0,sueldo:0},(config.pagos.emp||{})[id]||{});
+// Modo, tarifa y sueldo por mes: pagos.hist[id]['AAAA-MM'] vale desde ese mes hasta el próximo cambio.
+// Antes del primer cambio guardado vale lo de pagos.emp[id] (cómo estaba antes de que existiera el historial).
+function pagoMesDe(id,key){ const h=(config.pagos.hist||{})[id]||{}; let m=''; for(const k in h) if(k<=key&&k>m) m=k; return m; }
+const pagoDe=(id,key)=>{ const m=pagoMesDe(id,key); return Object.assign({modo:'hora',tarifa:0,sueldo:0},(config.pagos.emp||{})[id]||{},m?config.pagos.hist[id][m]:{}); };
 const fmtEur=n=>(Math.round((n||0)*100)/100).toLocaleString('es-ES',{style:'currency',currency:'EUR'});
 const numOf=v=>{const n=Number(String(v||'').replace(',','.'));return isNaN(n)?0:n;};
 function calcPago(e,dias,key){
-  const p=pagoDe(e.id), r=resumenPago(e.id,dias,config.pagos.base), aj=((meses[key]||{}).ajustes||{})[e.id]||{min:0,extra:0};
+  const p=pagoDe(e.id,key), r=resumenPago(e.id,dias,config.pagos.base), aj=((meses[key]||{}).ajustes||{})[e.id]||{min:0,extra:0};
   const minPagar=r.min+(aj.min||0); const h=minPagar/60, hf=r.festMin/60; const rec=(numOf(config.pagos.recargo)||0)/100;
   let base=0, tarifaEq=0;
   if(p.modo==='mensual'){ base=numOf(p.sueldo); tarifaEq=h>0?base/h:0; }
@@ -724,7 +727,7 @@ function enlazar(){
   $('sTbl').addEventListener('change',async e=>{
     const inp=e.target.closest('[data-k]'); if(!inp) return; const tr=inp.closest('tr'); const id=tr.dataset.e; const k=inp.dataset.k; const key=mk(iso(mesVista));
     if(k==='ajmin'||k==='extra'){ const v=numOf(inp.value); inp.blur(); await store.setAjuste(key,id,k==='ajmin'?{min:Math.round(v*60)}:{extra:v}); }
-    else { config.pagos.emp=config.pagos.emp||{}; const p=pagoDe(id); if(k==='modo') p.modo=inp.value; else p[k]=numOf(inp.value); config.pagos.emp[id]=p; inp.blur(); await store.saveConfig(); }
+    else { const p=pagoDe(id,key); if(k==='modo') p.modo=inp.value; else p[k]=numOf(inp.value); config.pagos.hist=config.pagos.hist||{}; (config.pagos.hist[id]=config.pagos.hist[id]||{})[key]={modo:p.modo,tarifa:numOf(p.tarifa),sueldo:numOf(p.sueldo)}; inp.blur(); await store.saveConfig(); }
     sMsg('Guardado ✓'); renderSueldos();
   });
   $('sTbl').addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.matches('input'))e.target.blur();});
@@ -936,7 +939,7 @@ function renderSueldos(){
   for(const {e,c} of rows){
     const men=c.p.modo==='mensual';
     h+=`<tr data-e="${e.id}"><td><b>${esc(e.nombre)}</b> <span class="rol ${e.rol}">${rolLabel(e.rol)}</span></td>
-      <td><select class="ps" data-k="modo"><option value="hora" ${men?'':'selected'}>Por hora</option><option value="mensual" ${men?'selected':''}>Sueldo mensual</option></select></td>
+      <td><select class="ps" data-k="modo"><option value="hora" ${men?'':'selected'}>Por hora</option><option value="mensual" ${men?'selected':''}>Sueldo mensual</option></select>${(()=>{ const m=pagoMesDe(e.id,key); if(!m) return ''; const [y,mm]=m.split('-'); return `<span class="eq">${m===key?'cambiado este mes':'desde '+MESES[+mm-1].slice(0,3).toLowerCase()+' '+y}</span>`; })()}</td>
       <td><input class="pi" inputmode="decimal" data-k="${men?'sueldo':'tarifa'}" value="${men?c.p.sueldo||'':c.p.tarifa||''}" placeholder="${men?'€ al mes':'€ / h'}">${men?`<span class="eq">${c.h>0?`sale a ${fmtEur(c.tarifaEq)} la hora`:'sin horas cargadas'}</span>`:''}</td>
       <td class="num dim">${fmt(c.r.min)}</td>
       <td><input class="pi ${c.aj.min<0?'neg':''}" inputmode="decimal" data-k="ajmin" value="${c.aj.min?String(Math.round(c.aj.min/6)/10).replace('.',','):''}" placeholder="± h"></td>
