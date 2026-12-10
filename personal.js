@@ -83,6 +83,15 @@ table.grid{border-collapse:separate;border-spacing:0;width:100%;min-width:800px;
 .pill.on.fich .hs::before{content:"✓ "}
 .pill.on.abierto{outline:2px dashed var(--warn);outline-offset:-2px}
 .pill.on.manual .hs::before{content:"✎ "}
+.pill.on.falta{background:var(--pill-off);color:var(--danger);outline:2px dashed var(--danger);outline-offset:-2px}
+.pill.on.falta .lab{text-decoration:line-through}
+.pill.on.extra{box-shadow:inset 0 0 0 2px rgba(255,255,255,.75)}
+.mini.on.falta{background:var(--pill-off);color:var(--danger);outline:2px dashed var(--danger);outline-offset:-2px;text-decoration:line-through}
+.mini.on.extra{box-shadow:inset 0 0 0 2px rgba(255,255,255,.75)}
+.seg{display:flex;gap:4px}
+.seg button{flex:1;background:var(--paper);border:1px solid var(--line-2);border-radius:7px;padding:6px 4px;font-size:12px;font-weight:600}
+.seg button.on{background:var(--ink);color:var(--paper);border-color:var(--ink)}
+.seg button[data-m="falta"].on{background:var(--danger);border-color:var(--danger);color:#fff}
 .grid td.tot{padding:8px 8px;border-left:1px solid var(--line);background:var(--surface-2)}
 .grid th.tot{background:var(--surface-2);border-left:1px solid var(--line);width:108px}
 .tot .big{font-family:var(--display);font-size:22px;line-height:1}
@@ -285,7 +294,7 @@ const HTML=`
     </div>
   </div>
   <div class="gridwrap"><table class="grid" id="wGrid"></table></div>
-  <p class="hint">Tocá un turno para marcarlo o quitarlo. Doble clic (o mantener apretado) para ajustar las horas o ver el fichaje y la foto. Tocá "festivo" debajo de un día para marcarlo.</p>
+  <p class="hint">Tocá un turno para marcarlo o quitarlo. Doble clic (o mantener apretado) para marcarlo como turno extra o «Faltó», ajustar las horas o ver el fichaje y la foto. Tocá "festivo" debajo de un día para marcarlo.</p>
 </section>
 
 <section class="view" id="v-plan">
@@ -332,7 +341,7 @@ const HTML=`
   <div class="cards" id="sCards"></div>
   <div class="tblwrap"><table class="tbl" id="sTbl"></table></div>
   <div class="sfoot"><span class="msg" id="sMsg"></span></div>
-  <p class="hint">El modo, la tarifa y el sueldo valen desde el mes en que los cambiás: los meses anteriores quedan como estaban. Por hora: se paga la tarifa por cada hora del mes. Sueldo mensual: se paga el sueldo fijo y se muestra a cuánto sale la hora según lo trabajado. "Ajuste de horas" suma o resta horas (por ejemplo, -2 o 3,5). "Extra €" suma o resta un importe fijo (un adelanto en negativo, un plus en positivo). Todo se guarda solo.</p>
+  <p class="hint">Con sueldo mensual, «€/turno» se suma por cada turno marcado como extra y se resta por cada «Faltó» (se marcan en Semana con doble clic o manteniendo apretado el turno). El modo, la tarifa y el sueldo valen desde el mes en que los cambiás: los meses anteriores quedan como estaban. Por hora: se paga la tarifa por cada hora del mes. Sueldo mensual: se paga el sueldo fijo y se muestra a cuánto sale la hora según lo trabajado. "Ajuste de horas" suma o resta horas (por ejemplo, -2 o 3,5). "Extra €" suma o resta un importe fijo (un adelanto en negativo, un plus en positivo). Todo se guarda solo.</p>
 </section>
 
 <section class="view" id="v-fichajes">
@@ -401,6 +410,8 @@ const HTML=`
   <h3 id="popTitle"></h3>
   <div class="meta" id="popMeta"></div>
   <div id="popFich"></div>
+  <label>Este turno</label>
+  <div class="seg" id="popMarca"><button type="button" data-m="">Normal</button><button type="button" data-m="extra">Turno extra</button><button type="button" data-m="falta">Faltó</button></div>
   <label>Horas contadas (h:mm)</label>
   <input type="text" id="popHoras" placeholder="1:50" inputmode="numeric">
   <div class="row"><button class="btn primary" id="popOk">Guardar</button><button class="btn danger" id="popDel">Quitar turno</button><button class="btn" id="popClose">Cerrar</button></div>
@@ -451,7 +462,7 @@ const DEF_EMP=[
   {id:'e5',nombre:'',rol:'camarero',pin:'',activo:true},{id:'e6',nombre:'',rol:'camarero',pin:'',activo:true},
   {id:'e7',nombre:'',rol:'camarero',pin:'',activo:true},{id:'e8',nombre:'',rol:'cocina',pin:'',activo:true}];
 const DEF_CONFIG={
-  empleados:DEF_EMP, feriados:{}, plantilla:{},
+  empleados:DEF_EMP, feriados:{}, plantilla:{}, marcas:{},
   turnos:{m:{nombre:'Mañana',ini:'12:00',fin:'13:50'},n:{nombre:'Noche',ini:'19:30',fin:'23:30'}},
   contarReales:false, fotos:true,
   pagos:{base:'turno',recargo:0,emp:{}},
@@ -505,9 +516,12 @@ const store={
     const m=mesDe(mk(fecha));
     const cel=(m.turnos[fecha]=m.turnos[fecha]||{}); cel[emp]=cel[emp]||{};
     if(entry) cel[emp][shift]=entry; else delete cel[emp][shift];
+    const quitarMarca=!entry&&config.marcas&&config.marcas[marcaKey(fecha,emp,shift)];
+    if(quitarMarca) delete config.marcas[marcaKey(fecha,emp,shift)];
     renderAll();
     if(mode==='sb'){ try{ await sb('setTurno',{fecha,emp,shift,entry:fullEntry(entry)}); setSync('guardado'); }catch(e){ sbErr(e); } }
     else lsSave();
+    if(quitarMarca) await store.saveConfig();
   },
   async setTurnosBatch(key,changes){ // changes: {fecha:{emp:{shift:entry|null}}}
     const m=mesDe(key); const full={};
@@ -559,6 +573,7 @@ function mergeConfig(c){
     out.empleados=[...Array(n)].map((_,i)=>Object.assign({id:'e'+(i+1),nombre:'',rol:'camarero',pin:'',activo:true},out.empleados[i]||{},clon(c.empleados[i]||{})));
   }
   if(c.feriados&&typeof c.feriados==='object') out.feriados=clon(c.feriados);
+  if(c.marcas&&typeof c.marcas==='object') out.marcas=clon(c.marcas);
   if(c.plantilla&&typeof c.plantilla==='object') out.plantilla=clon(c.plantilla);
   out.empleados.forEach(e=>{if(!ROLES[e.rol])e.rol='camarero'; e.nombre=e.nombre||''; e.pin=e.pin||'';});
   if(c.turnos){ for(const s of ['m','n']) if(c.turnos[s]) Object.assign(out.turnos[s],c.turnos[s]); }
@@ -592,16 +607,20 @@ function empPeriodo(fechas,key){
     const aj=key&&meses[key]&&meses[key].ajustes&&meses[key].ajustes[e.id]; return !!(aj&&(aj.min||aj.extra));
   });
 }
+// Marcas para el sueldo mensual: turno extra (+) o faltó (−). config.marcas['AAAA-MM-DD|emp|m/n'] = 'extra' | 'falta'.
+// «Faltó» deja el turno con 0 horas; si igual fichó, la marca no cuenta.
+const marcaKey=(f,e,s)=>`${f}|${e}|${s}`;
+function marcaDe(f,e,s){ const en=getEntry(f,e,s); if(!en) return ''; const m=(config.marcas||{})[marcaKey(f,e,s)]||''; if(m==='falta'&&(en.src==='fichaje'||en.in)) return ''; return m; }
 function resumen(emp,fechas){
-  const r={min:0,festMin:0,m:0,n:0,dias:0,real:0,fich:0,abiertos:0};
-  for(const f of fechas){let dia=false;for(const s of ['m','n']){const e=getEntry(f,emp,s);if(!e)continue;const mn=minutosDe(e,s);r.min+=mn;r[s]++;dia=true;if(esFestivo(f))r.festMin+=mn;
+  const r={min:0,festMin:0,m:0,n:0,dias:0,real:0,fich:0,abiertos:0,extras:0,faltas:0};
+  for(const f of fechas){let dia=false;for(const s of ['m','n']){const e=getEntry(f,emp,s);if(!e)continue;const mc=marcaDe(f,emp,s);if(mc==='falta'){r.faltas++;continue;}if(mc==='extra')r.extras++;const mn=minutosDe(e,s);r.min+=mn;r[s]++;dia=true;if(esFestivo(f))r.festMin+=mn;
     if(e.src==='fichaje'||(e.src==='manual'&&e.in)){ if(e.out){r.real+=realMin(e);r.fich++;} else r.abiertos++; }}
     if(dia)r.dias++;}
   return r;
 }
 function resumenPago(emp,fechas,base){
-  const r={min:0,festMin:0};
-  for(const f of fechas)for(const s of ['m','n']){const e=getEntry(f,emp,s);if(!e)continue;const fich=e.src==='fichaje'&&e.out;let mn;
+  const r={min:0,festMin:0,extras:0,faltas:0};
+  for(const f of fechas)for(const s of ['m','n']){const e=getEntry(f,emp,s);if(!e)continue;const mc=marcaDe(f,emp,s);if(mc==='falta'){r.faltas++;continue;}if(mc==='extra')r.extras++;const fich=e.src==='fichaje'&&e.out;let mn;
     if(base==='real') mn=fich?realMin(e):0; else if(base==='mixto') mn=fich?realMin(e):minutosDe(e,s); else mn=(e.src==='fichaje'&&!config.contarReales)?nominal(s):minutosDe(e,s);
     r.min+=mn; if(esFestivo(f)) r.festMin+=mn;}
   return r;
@@ -609,17 +628,18 @@ function resumenPago(emp,fechas,base){
 // Modo, tarifa y sueldo por mes: pagos.hist[id]['AAAA-MM'] vale desde ese mes hasta el próximo cambio.
 // Antes del primer cambio guardado vale lo de pagos.emp[id] (cómo estaba antes de que existiera el historial).
 function pagoMesDe(id,key){ const h=(config.pagos.hist||{})[id]||{}; let m=''; for(const k in h) if(k<=key&&k>m) m=k; return m; }
-const pagoDe=(id,key)=>{ const m=pagoMesDe(id,key); return Object.assign({modo:'hora',tarifa:0,sueldo:0},(config.pagos.emp||{})[id]||{},m?config.pagos.hist[id][m]:{}); };
+const pagoDe=(id,key)=>{ const m=pagoMesDe(id,key); return Object.assign({modo:'hora',tarifa:0,sueldo:0,turno:0},(config.pagos.emp||{})[id]||{},m?config.pagos.hist[id][m]:{}); };
 const fmtEur=n=>(Math.round((n||0)*100)/100).toLocaleString('es-ES',{style:'currency',currency:'EUR'});
 const numOf=v=>{const n=Number(String(v||'').replace(',','.'));return isNaN(n)?0:n;};
 function calcPago(e,dias,key){
   const p=pagoDe(e.id,key), r=resumenPago(e.id,dias,config.pagos.base), aj=((meses[key]||{}).ajustes||{})[e.id]||{min:0,extra:0};
   const minPagar=r.min+(aj.min||0); const h=minPagar/60, hf=r.festMin/60; const rec=(numOf(config.pagos.recargo)||0)/100;
   let base=0, tarifaEq=0;
-  if(p.modo==='mensual'){ base=numOf(p.sueldo); tarifaEq=h>0?base/h:0; }
+  let ajTurnos=0;
+  if(p.modo==='mensual'){ base=numOf(p.sueldo); tarifaEq=h>0?base/h:0; ajTurnos=(r.extras-r.faltas)*numOf(p.turno); }
   else { tarifaEq=numOf(p.tarifa); base=h*tarifaEq; }
-  const plusFest=hf*tarifaEq*rec; const total=base+plusFest+(aj.extra||0);
-  return {p,r,aj,minPagar,h,hf,tarifaEq,base,plusFest,total};
+  const plusFest=hf*tarifaEq*rec; const total=base+ajTurnos+plusFest+(aj.extra||0);
+  return {p,r,aj,minPagar,h,hf,tarifaEq,base,plusFest,ajTurnos,total};
 }
 function turnoActual(){ const now=hm2min(nowHM()); const corte=Math.round((hm2min(config.turnos.m.fin)+hm2min(config.turnos.n.ini))/2); return now<corte?'m':'n'; }
 function bajarCsv(nombre,lines){
@@ -666,6 +686,13 @@ function enlazar(){
 
   /* ---- popover ---- */
   $('popClose').onclick=closePop;
+  $('popMarca').addEventListener('click',async e=>{
+    const b=e.target.closest('[data-m]'); if(!b||!popCtx) return; const {f,emp,s}=popCtx; const v=b.dataset.m; const k=marcaKey(f,emp,s);
+    config.marcas=config.marcas||{}; if(v) config.marcas[k]=v; else delete config.marcas[k];
+    closePop();
+    if(v&&!getEntry(f,emp,s)) await store.setTurno(f,emp,s,{src:'plan'});
+    await store.saveConfig();
+  });
   $('popFich').addEventListener('click',e=>{const im=e.target.closest('img[data-id]');if(im&&im.src)fotoOpen(im.src);});
   $('fTbl').addEventListener('click',e=>{const im=e.target.closest('img[data-id]');if(im&&im.src)fotoOpen(im.src);});
   $('fotoBig').addEventListener('click',()=>$('fotoBig').classList.remove('on'));
@@ -727,14 +754,14 @@ function enlazar(){
   $('sTbl').addEventListener('change',async e=>{
     const inp=e.target.closest('[data-k]'); if(!inp) return; const tr=inp.closest('tr'); const id=tr.dataset.e; const k=inp.dataset.k; const key=mk(iso(mesVista));
     if(k==='ajmin'||k==='extra'){ const v=numOf(inp.value); inp.blur(); await store.setAjuste(key,id,k==='ajmin'?{min:Math.round(v*60)}:{extra:v}); }
-    else { const p=pagoDe(id,key); if(k==='modo') p.modo=inp.value; else p[k]=numOf(inp.value); config.pagos.hist=config.pagos.hist||{}; (config.pagos.hist[id]=config.pagos.hist[id]||{})[key]={modo:p.modo,tarifa:numOf(p.tarifa),sueldo:numOf(p.sueldo)}; inp.blur(); await store.saveConfig(); }
+    else { const p=pagoDe(id,key); if(k==='modo') p.modo=inp.value; else p[k]=numOf(inp.value); config.pagos.hist=config.pagos.hist||{}; (config.pagos.hist[id]=config.pagos.hist[id]||{})[key]={modo:p.modo,tarifa:numOf(p.tarifa),sueldo:numOf(p.sueldo),turno:numOf(p.turno)}; inp.blur(); await store.saveConfig(); }
     sMsg('Guardado ✓'); renderSueldos();
   });
   $('sTbl').addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.matches('input'))e.target.blur();});
   $('btnCsvS').onclick=()=>{
     const dias=diasMes(mesVista),key=mk(dias[0]);
-    const lines=[['Empleado','Rol','Modo','Tarifa €/h','Sueldo €','Horas del mes','Ajuste horas','Horas a pagar','Horas festivo','Plus festivo €','Extra €','Total €']];
-    for(const e of empPeriodo(dias,key)){const c=calcPago(e,dias,key);lines.push([e.nombre,rolLabel(e.rol),c.p.modo,c.p.modo==='hora'?c.tarifaEq:'',c.p.modo==='mensual'?c.p.sueldo:'',(c.r.min/60).toFixed(2),((c.aj.min||0)/60).toFixed(2),c.h.toFixed(2),c.hf.toFixed(2),c.plusFest.toFixed(2),(c.aj.extra||0).toFixed(2),c.total.toFixed(2)]);}
+    const lines=[['Empleado','Rol','Modo','Tarifa €/h','Sueldo €','€ por turno','Turnos extra','Faltas','Ajuste turnos €','Horas del mes','Ajuste horas','Horas a pagar','Horas festivo','Plus festivo €','Extra €','Total €']];
+    for(const e of empPeriodo(dias,key)){const c=calcPago(e,dias,key);lines.push([e.nombre,rolLabel(e.rol),c.p.modo,c.p.modo==='hora'?c.tarifaEq:'',c.p.modo==='mensual'?c.p.sueldo:'',c.p.modo==='mensual'?numOf(c.p.turno):'',c.r.extras,c.r.faltas,c.ajTurnos.toFixed(2),(c.r.min/60).toFixed(2),((c.aj.min||0)/60).toFixed(2),c.h.toFixed(2),c.hf.toFixed(2),c.plusFest.toFixed(2),(c.aj.extra||0).toFixed(2),c.total.toFixed(2)]);}
     bajarCsv(`sueldos-${key}.csv`,lines);
   };
 
@@ -810,16 +837,16 @@ function renderSemana(){
     for(const f of dias){
       h+=`<td class="day ${esFestivo(f)?'festivo':''} ${f===hoy?'hoy':''}">`;
       for(const s of ['m','n']){
-        const en=getEntry(f,e.id,s); const on=!!en;
-        if(on) cov[f][s][e.rol]++;
-        const cls=['pill',on?'on':'',e.rol,en&&en.src==='fichaje'?(en.out?'fich':'abierto'):'',en&&en.src==='manual'?'manual':''].join(' ');
-        const hs=on?(en.src==='fichaje'?(en.out?fmtShort(realMin(en)):`${en.in} → …`):fmtShort(minutosDe(en,s))):`${config.turnos[s].ini}`;
-        h+=`<button class="${cls}" data-f="${f}" data-e="${e.id}" data-s="${s}" title="${esc(config.turnos[s].nombre)} ${config.turnos[s].ini}–${config.turnos[s].fin}"><span class="lab">${esc(config.turnos[s].nombre)}</span><span class="hs num">${hs}</span></button>`;
+        const en=getEntry(f,e.id,s); const on=!!en; const mc=marcaDe(f,e.id,s);
+        if(on&&mc!=='falta') cov[f][s][e.rol]++;
+        const cls=['pill',on?'on':'',mc,e.rol,en&&en.src==='fichaje'?(en.out?'fich':'abierto'):'',en&&en.src==='manual'?'manual':''].join(' ');
+        const hs=mc==='falta'?'faltó':on?(en.src==='fichaje'?(en.out?fmtShort(realMin(en)):`${en.in} → …`):fmtShort(minutosDe(en,s))):`${config.turnos[s].ini}`;
+        h+=`<button class="${cls}" data-f="${f}" data-e="${e.id}" data-s="${s}" title="${esc(config.turnos[s].nombre)} ${config.turnos[s].ini}–${config.turnos[s].fin}"><span class="lab">${mc==='extra'?'+ ':''}${esc(config.turnos[s].nombre)}${mc==='extra'?' extra':''}</span><span class="hs num">${hs}</span></button>`;
       }
       h+='</td>';
     }
     const r=resumen(e.id,dias);
-    h+=`<td class="tot"><div class="big num">${fmt(r.min)}</div><div class="sub">${r.m+r.n} turnos · ${r.dias} días</div>${r.fich?`<div class="real num">✓ ${fmt(r.real)} reales (${r.fich} fich.)</div>`:''}${r.festMin?`<div class="fest">${fmt(r.festMin)} en festivo</div>`:''}</td></tr>`;
+    h+=`<td class="tot"><div class="big num">${fmt(r.min)}</div><div class="sub">${r.m+r.n} turnos · ${r.dias} días</div>${r.extras||r.faltas?`<div class="sub" style="color:var(--ink-2)">${r.extras?`+${r.extras} extra`:''}${r.extras&&r.faltas?' · ':''}${r.faltas?`<span style="color:var(--danger)">${r.faltas} faltó</span>`:''}</div>`:''}${r.fich?`<div class="real num">✓ ${fmt(r.real)} reales (${r.fich} fich.)</div>`:''}${r.festMin?`<div class="fest">${fmt(r.festMin)} en festivo</div>`:''}</td></tr>`;
   }
   if(!emps.length) h+=`<tr><td colspan="9" style="padding:30px;text-align:center;color:var(--muted)">${cargado||mode!=='sb'?'Cargá los empleados en Ajustes.':'Cargando…'}</td></tr>`;
   h+='</tbody><tfoot><tr><td class="emp">Cobertura</td>';
@@ -843,6 +870,7 @@ function openPop(p){
   if(en&&en.edit) fi+=`<div class="meta" style="margin-top:6px">Fichaje corregido por ${esc(en.edit)}</div>`;
   if(en&&en.por) fi+=`<div class="meta" style="margin-top:6px">Cargado por ${esc(en.por)}</div>`;
   $('popFich').innerHTML=fi; cargarFotos($('popFich'));
+  const mc=en?((config.marcas||{})[marcaKey(f,emp,s)]||''):''; qa('#popMarca [data-m]').forEach(b=>b.classList.toggle('on',b.dataset.m===mc));
   $('popHoras').value=en?fmtShort(minutosDe(en,s)):fmtShort(nominal(s));
   $('popDel').style.display=en?'':'none';
   const pop=$('pop'); pop.classList.add('on');
@@ -878,8 +906,8 @@ function renderPlan(){
   for(const e of emps){
     h+=`<tr><td class="emp"><div class="name">${esc(e.nombre)}</div><span class="rol ${e.rol}">${rolLabel(e.rol)}</span></td>`;
     for(const f of dias){h+=`<td class="d ${esFestivo(f)?'festivo':''}">`;
-      for(const s of ['m','n']){const en=getEntry(f,e.id,s);if(en)cov[f][s]++;const fich=en&&en.src==='fichaje';
-        h+=`<button class="mini ${en?'on':''} ${e.rol} ${fich?(en.out?'fich':'abierto'):''}" data-f="${f}" data-e="${e.id}" data-s="${s}" title="${esc(config.turnos[s].nombre)} ${f}${fich?' · fichado':''}">${s.toUpperCase()}</button>`;}
+      for(const s of ['m','n']){const en=getEntry(f,e.id,s);if(en)cov[f][s]++;const fich=en&&en.src==='fichaje';const mc=marcaDe(f,e.id,s);
+        h+=`<button class="mini ${en?'on':''} ${mc} ${e.rol} ${fich?(en.out?'fich':'abierto'):''}" data-f="${f}" data-e="${e.id}" data-s="${s}" title="${esc(config.turnos[s].nombre)} ${f}${fich?' · fichado':''}">${s.toUpperCase()}</button>`;}
       h+='</td>';}
     const r=resumen(e.id,dias);
     h+=`<td class="tot"><div class="num" style="font-family:var(--display);font-size:17px;line-height:1">${fmt(r.min)}</div><div style="font-size:11px;color:var(--muted)">${r.m+r.n} turnos</div></td></tr>`;
@@ -940,13 +968,13 @@ function renderSueldos(){
     const men=c.p.modo==='mensual';
     h+=`<tr data-e="${e.id}"><td><b>${esc(e.nombre)}</b> <span class="rol ${e.rol}">${rolLabel(e.rol)}</span></td>
       <td><select class="ps" data-k="modo"><option value="hora" ${men?'':'selected'}>Por hora</option><option value="mensual" ${men?'selected':''}>Sueldo mensual</option></select>${(()=>{ const m=pagoMesDe(e.id,key); if(!m) return ''; const [y,mm]=m.split('-'); return `<span class="eq">${m===key?'cambiado este mes':'desde '+MESES[+mm-1].slice(0,3).toLowerCase()+' '+y}</span>`; })()}</td>
-      <td><input class="pi" inputmode="decimal" data-k="${men?'sueldo':'tarifa'}" value="${men?c.p.sueldo||'':c.p.tarifa||''}" placeholder="${men?'€ al mes':'€ / h'}">${men?`<span class="eq">${c.h>0?`sale a ${fmtEur(c.tarifaEq)} la hora`:'sin horas cargadas'}</span>`:''}</td>
+      <td><input class="pi" inputmode="decimal" data-k="${men?'sueldo':'tarifa'}" value="${men?c.p.sueldo||'':c.p.tarifa||''}" placeholder="${men?'€ al mes':'€ / h'}">${men?`<input class="pi" inputmode="decimal" data-k="turno" value="${c.p.turno?String(c.p.turno).replace('.',','):''}" placeholder="€/turno" title="Lo que se suma por cada turno extra y se descuenta por cada falta" style="margin-top:4px"><span class="eq">${c.h>0?`sale a ${fmtEur(c.tarifaEq)} la hora`:'sin horas cargadas'}</span>`:''}</td>
       <td class="num dim">${fmt(c.r.min)}</td>
       <td><input class="pi ${c.aj.min<0?'neg':''}" inputmode="decimal" data-k="ajmin" value="${c.aj.min?String(Math.round(c.aj.min/6)/10).replace('.',','):''}" placeholder="± h"></td>
       <td class="num"><b>${fmt(c.minPagar)}</b></td>
       <td class="fh num">${c.r.festMin?`${fmt(c.r.festMin)}${c.plusFest?`<span class="eq">+${fmtEur(c.plusFest)}</span>`:''}`:'—'}</td>
       <td><input class="pi ${c.aj.extra<0?'neg':''}" inputmode="decimal" data-k="extra" value="${c.aj.extra?String(c.aj.extra).replace('.',','):''}" placeholder="± €"></td>
-      <td class="eur num">${fmtEur(c.total)}${men?`<span class="eq">sueldo ${fmtEur(c.base)}</span>`:`<span class="eq">${fmt(c.minPagar)} × ${fmtEur(c.tarifaEq)}</span>`}</td></tr>`;
+      <td class="eur num">${fmtEur(c.total)}${men?`<span class="eq">sueldo ${fmtEur(c.base)}</span>${c.r.extras||c.r.faltas?`<span class="eq">${c.r.extras?`+${c.r.extras} extra`:''}${c.r.extras&&c.r.faltas?' ':''}${c.r.faltas?`−${c.r.faltas} faltó`:''} = ${c.ajTurnos>=0?'+':''}${fmtEur(c.ajTurnos)}${numOf(c.p.turno)?'':' (falta € por turno)'}</span>`:''}`:`<span class="eq">${fmt(c.minPagar)} × ${fmtEur(c.tarifaEq)}</span>`}</td></tr>`;
   }
   if(!emps.length) h+=`<tr><td colspan="9" style="padding:30px;text-align:center;color:var(--muted)">Cargá los empleados en Ajustes.</td></tr>`;
   h+=`</tbody><tfoot><tr><td>Total</td><td></td><td></td><td class="num">${fmt(rows.reduce((a,x)=>a+x.c.r.min,0))}</td><td></td><td class="num">${fmt(totH*60)}</td><td class="num">${fmtEur(totFest)}</td><td class="num">${fmtEur(totExtra)}</td><td class="eur num">${fmtEur(tot)}</td></tr></tfoot>`;
@@ -1049,7 +1077,7 @@ function logTexto(r){
   const fecha=f=>{ if(!f) return ''; const x=fromIso(f); return `${x.getDate()}/${x.getMonth()+1}`; };
   const tn=t=>config.turnos[t]?config.turnos[t].nombre.toLowerCase():t;
   switch(r.accion){
-    case 'config': { const c=(d.cambios||[]); const nom={empleados:'empleados',feriados:'festivos',plantilla:'horario habitual',turnos:'horarios de turno',pagos:'sueldos',alarmas:'alarmas',duenos:'dueños',pinAdmin:'PIN',fotos:'fotos',contarReales:'horas contadas'}; return 'Guardó ajustes'+(c.length?': '+c.map(k=>nom[k]||k).join(', '):''); }
+    case 'config': { const c=(d.cambios||[]); const nom={empleados:'empleados',feriados:'festivos',plantilla:'horario habitual',turnos:'horarios de turno',pagos:'sueldos',marcas:'turnos extra / faltas',alarmas:'alarmas',duenos:'dueños',pinAdmin:'PIN',fotos:'fotos',contarReales:'horas contadas'}; return 'Guardó ajustes'+(c.length?': '+c.map(k=>nom[k]||k).join(', '):''); }
     case 'turno': { const en=d.entry; return en?`${en.src==='manual'?'Ajustó horas de':'Marcó'} ${tn(d.turno)} del ${fecha(d.fecha)} a ${emp(d.emp)}`:`Quitó ${tn(d.turno)} del ${fecha(d.fecha)} a ${emp(d.emp)}`; }
     case 'turnos_lote': return `Planificó ${d.n} turnos (${fecha(d.desde)} a ${fecha(d.hasta)})`;
     case 'ajuste_sueldo': return `Ajuste de sueldo de ${emp(d.emp)} en ${d.mes}: ${d.min?fmt(Math.abs(d.min))+(d.min<0?' menos':' más'):''}${d.min&&d.extra?', ':''}${d.extra?fmtEur(d.extra)+' extra':''}`;
