@@ -761,6 +761,7 @@ button.wcal-d{cursor:pointer} button.wcal-d:hover{filter:brightness(1.18)}
 <div id="toastHost"></div>
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="personal.js?v=1"></script>
 <script>
 /* ============================================================
    CONEXIÓN — pegá acá los datos de tu proyecto de Supabase
@@ -770,7 +771,7 @@ button.wcal-d{cursor:pointer} button.wcal-d:hover{filter:brightness(1.18)}
 const SUPABASE_URL='https://cgkpklimplpedgxbgzvu.supabase.co';
 const SUPABASE_KEY='sb_publishable_yG1hrdoynoxBBYh9LX7QpA_we_bb_qC';
 
-const VERSION='3.35';
+const VERSION='3.36';
 
 /* Solapas. Para sumar otra sociedad con la misma planilla, agregá una línea
    con otro "empresa". Las solapas de otro tipo se agregan más adelante. */
@@ -1012,6 +1013,8 @@ async function abrirApp(u){
   $('who').textContent=u.email; $('demoBar').hidden=SB; $('ver').textContent='v'+VERSION;
   vista='planilla';
   const lugar=leerLugar(); if(lugar) volverAlLugar(lugar);
+  // horarios.terrysburgers.com → «Administración» abre directo la solapa Personal
+  if(/[?&]personal(=|&|$)/.test(location.search)){ vista='personal'; try{ history.replaceState(null,'',location.pathname+location.hash); }catch(_){} }
   renderTabs(); aplicarVista(); pintarCopia(); await cargar(); vigilarPedido(); contarPendientesWeb();
   if(lugar&&lugar.y>0) volverAltura(lugar.y);
   if(recuperando&&SB){ recuperando=false; $('btnPass').click(); }
@@ -1031,7 +1034,7 @@ function leerLugar(){ try{ const l=JSON.parse(sessionStorage.getItem(LUGAR)||'nu
 function volverAlLugar(l){
   const uno=(v,lista)=>lista.includes(v);
   const t=TABS.find(x=>x.id===l.tab); if(t) tab=t;
-  if(uno(l.vista,['planilla','stock','ventas','reportes','proyeccion','web','pedidos'])) vista=l.vista;
+  if(uno(l.vista,['planilla','stock','ventas','reportes','proyeccion','web','pedidos','personal'])) vista=l.vista;
   if(uno(l.stkVer,['productos','cambios','facturas'])) stkVer=l.stkVer;
   if(Number.isInteger(l.year)&&l.year>=2000&&l.year<=2100&&Number.isInteger(l.month)&&l.month>=-1&&l.month<=11){ year=l.year; month=l.month; }
   if(uno(l.pedVer,['pedidos','productos','mesas','camareros'])) pedVer=l.pedVer;
@@ -1143,13 +1146,13 @@ $('btnSalir').onclick=async()=>{
 let vista='planilla';   // 'planilla' | 'reportes'
 function renderTabs(){
   $('tabs').innerHTML=TABS.map(t=>`<button class="tab ${vista==='planilla'&&t.id===tab.id?'on':''}" data-tab="${esc(t.id)}">${esc(t.titulo)}</button>`).join('')
-    +`<button class="tab ${vista==='stock'?'on':''}" data-vista="stock">Stock</button><button class="tab ${vista==='ventas'?'on':''}" data-vista="ventas">Ventas</button><button class="tab ${vista==='reportes'?'on':''}" data-vista="reportes">Reportes</button><button class="tab ${vista==='proyeccion'?'on':''}" data-vista="proyeccion">Proyección</button><button class="tab ${vista==='web'?'on':''}" data-vista="web">Reservas${webPend?` <span class="tab-n">${webPend}</span>`:''}</button><button class="tab ${vista==='pedidos'?'on':''}" data-vista="pedidos">Pedidos${pedPend?` <span class="tab-n">${pedPend}</span>`:''}</button>`;
+    +`<button class="tab ${vista==='stock'?'on':''}" data-vista="stock">Stock</button><button class="tab ${vista==='ventas'?'on':''}" data-vista="ventas">Ventas</button><button class="tab ${vista==='reportes'?'on':''}" data-vista="reportes">Reportes</button><button class="tab ${vista==='proyeccion'?'on':''}" data-vista="proyeccion">Proyección</button><button class="tab ${vista==='web'?'on':''}" data-vista="web">Reservas${webPend?` <span class="tab-n">${webPend}</span>`:''}</button><button class="tab ${vista==='pedidos'?'on':''}" data-vista="pedidos">Pedidos${pedPend?` <span class="tab-n">${pedPend}</span>`:''}</button><button class="tab ${vista==='personal'?'on':''}" data-vista="personal">Personal${hrPend?` <span class="tab-n" title="Dispositivos esperando permiso para fichar">${hrPend}</span>`:''}</button>`;
 }
 function aplicarVista(){
   const rep=vista!=='planilla';
   $('reportes').hidden=!rep; $('repTools').hidden=vista!=='reportes'; $('venTools').hidden=vista!=='ventas'; $('proTools').hidden=vista!=='proyeccion';
   for(const el of [$('planTools'),$('cards'),$('sheetwrap'),document.querySelector('details.ayuda'),document.querySelector('p.hint')]) if(el) el.hidden=rep;
-  const web=vista==='web'||vista==='pedidos'; for(const el of [$('months'),$('period'),document.querySelector('.toolbar .nav')]) if(el) el.hidden=web;
+  const web=vista==='web'||vista==='pedidos'||vista==='personal'; for(const el of [$('months'),$('period'),document.querySelector('.toolbar .nav')]) if(el) el.hidden=web;
   if(rep){ $('avisoDoble').hidden=true; $('avisoRev').hidden=true; $('avisoPedido').hidden=true; } else vigilarPedido();
   acCerrar(); ocultarTip();
 }
@@ -1187,10 +1190,22 @@ async function cargarMemoria(){
     if(tab.empresa===e&&user) recalc();
   }catch(_){ delete memoria[e]; }
 }
-function renderTodo(){ renderPeriodo(); if(vista==='reportes'){ recalc(); renderReportes(); } else if(vista==='ventas'){ recalc(); renderVentas(); } else if(vista==='proyeccion'){ recalc(); renderProyeccion(); } else if(vista==='web'){ renderWeb(); } else if(vista==='pedidos'){ renderPedidosVista(); } else if(vista==='stock'){ recalc(); renderStock(); } else { renderTabla(); recalc(); } }
+function renderTodo(){ renderPeriodo(); if(vista==='reportes'){ recalc(); renderReportes(); } else if(vista==='ventas'){ recalc(); renderVentas(); } else if(vista==='proyeccion'){ recalc(); renderProyeccion(); } else if(vista==='web'){ renderWeb(); } else if(vista==='pedidos'){ renderPedidosVista(); } else if(vista==='personal'){ renderPersonal(); } else if(vista==='stock'){ recalc(); renderStock(); } else { renderTabla(); recalc(); } }
 
 /* ---------- web pública (terrysburgers.com): reservas, consultas de eventos, agenda ---------- */
-let webVer='proximas', webPend=0, pedPend=0;
+let webVer='proximas', webPend=0, pedPend=0, hrPend=0;
+/* ---------- Personal (turnos, fichajes y sueldos; antes Terry's Horarios) ----------
+   Vive en personal.js, dentro de su propio contenedor (shadow root), que se crea una vez y se
+   vuelve a poner en #reportes cada vez que se entra a la solapa (así no pierde lo que estaba mirando). */
+let hrHost=null;
+function renderPersonal(){
+  const rep=$('reportes');
+  if(!window.Personal){ rep.innerHTML='<div class="panel">No se pudo cargar personal.js. Actualizá la página (Cmd/Ctrl + R).</div>'; return; }
+  if(!hrHost){ hrHost=document.createElement('div'); hrHost.id='personal'; }
+  if(rep.firstElementChild!==hrHost||rep.children.length!==1){ rep.innerHTML=''; rep.appendChild(hrHost); }
+  Personal.montar(hrHost,{sb:SB,sbc:()=>sbc,toast:m=>toast(m),onPendientes:n=>{ if(n!==hrPend){ hrPend=n; renderTabs(); } }});
+  Personal.mostrar();
+}
 const W_EST_RES={pendiente:'Pendiente',confirmada:'Confirmada',rechazada:'Rechazada',cancelada:'Cancelada'};
 const W_EST_CON={nueva:'Nueva',respondida:'Respondida',cerrada:'Cerrada'};
 const W_TIPO={privado:'Evento privado',catering:'Catering',otro:'Otra consulta'};
@@ -1209,6 +1224,7 @@ async function contarPendientesWeb(){
     const p=await sbc.from('pedidos_take').select('id',{count:'exact',head:true}).eq('estado','nuevo').is('mesa',null).is('agora_centro',null).gte('dia',hoyISO());
     const n=(r.count||0)+(c.count||0), np=p.error?0:(p.count||0);
     if(n!==webPend||np!==pedPend){ webPend=n; pedPend=np; renderTabs(); }
+    if(window.Personal){ const nh=await Personal.contarPendientes(sbc); if(nh!==hrPend){ hrPend=nh; renderTabs(); } }
   }catch(_){}
 }
 // Solapa Reservas, de arriba abajo: reservas (pendientes y confirmadas; las canceladas y rechazadas

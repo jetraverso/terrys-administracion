@@ -4927,3 +4927,436 @@ grant  execute on function public.chequeos_reservas(int) to authenticated;
 
 -- Comprobación: tiene que devolver 0 (todas las reservas con código).
 select count(*) as reservas_sin_codigo from public.reservas where codigo is null;
+
+-- =====================================================================
+-- PARTE 36 · Personal: turnos, fichajes y sueldos (antes Terry's Horarios) en el admin
+-- · Todo lo que antes pedía el PIN del dueño (planificar, sueldos, editar fichajes,
+--   empleados, festivos, alarmas, dispositivos) se hace desde la solapa Personal,
+--   con el usuario del admin (es_admin: lista + código de la app).
+-- · La pantalla de fichaje sigue en horarios.terrysburgers.com: entra con un dispositivo
+--   aceptado y cada empleado ficha con su PIN, igual que antes.
+-- · Un dispositivo nuevo queda «pendiente» con un código de 4 caracteres hasta que se acepta
+--   en Personal → Ajustes → Dispositivos (ya no hay PIN de dueño).
+-- · Las tablas llevan el prefijo hr_ y nadie las lee directo: todo pasa por funciones.
+-- Se puede correr las veces que haga falta: no borra datos.
+-- =====================================================================
+
+create table if not exists public.hr_config (
+  id         int primary key default 1 check (id = 1),
+  data       jsonb not null default '{}'::jsonb,
+  updated_at timestamptz not null default now()
+);
+create table if not exists public.hr_turnos (
+  fecha      date not null,
+  emp        text not null,
+  shift      text not null check (shift in ('m','n')),
+  entry      jsonb not null,
+  updated_at timestamptz not null default now(),
+  primary key (fecha, emp, shift)
+);
+create table if not exists public.hr_ajustes_mes (
+  mes   text not null,
+  emp   text not null,
+  min   int not null default 0,
+  extra numeric not null default 0,
+  nota  text not null default '',
+  primary key (mes, emp)
+);
+create table if not exists public.hr_fotos (
+  id         uuid primary key default gen_random_uuid(),
+  data       text not null,
+  created_at timestamptz not null default now()
+);
+create table if not exists public.hr_dispositivos (
+  id             int generated always as identity primary key,
+  token          uuid not null unique,
+  nombre         text not null default '',
+  codigo         text not null default '',
+  estado         text not null default 'pendiente' check (estado in ('pendiente','aceptado')),
+  autorizado_por text not null default '',
+  agente         text,
+  created_at     timestamptz not null default now(),
+  aceptado       timestamptz,
+  last_seen      timestamptz not null default now()
+);
+create table if not exists public.hr_registro (
+  id        bigint generated always as identity primary key,
+  ts        timestamptz not null default now(),
+  quien     text not null default '',
+  accion    text not null,
+  detalle   jsonb,
+  origen_id bigint unique          -- id en la base vieja de Horarios (solo lo copiado)
+);
+create index if not exists hr_registro_ts on public.hr_registro (ts desc);
+
+alter table public.hr_config       enable row level security;
+alter table public.hr_turnos       enable row level security;
+alter table public.hr_ajustes_mes  enable row level security;
+alter table public.hr_fotos        enable row level security;
+alter table public.hr_dispositivos enable row level security;
+alter table public.hr_registro     enable row level security;
+revoke all on public.hr_config, public.hr_turnos, public.hr_ajustes_mes, public.hr_fotos,
+              public.hr_dispositivos, public.hr_registro from anon, authenticated;
+
+-- ---------- ayudas internas ----------
+create or replace function public._hr_cfg() returns jsonb
+language sql stable security definer set search_path = public as $$
+  select coalesce((select data from public.hr_config where id = 1), '{}'::jsonb)
+$$;
+
+-- Nombre de quien está en el admin (admin_usuarios.nombre, o lo de antes de la @ del email).
+create or replace function public._hr_quien() returns text
+language sql stable security definer set search_path = public as $$
+  select coalesce(
+    nullif((select u.nombre from public.admin_usuarios u where lower(u.email) = lower(coalesce(auth.jwt() ->> 'email', '')) limit 1), ''),
+    nullif(split_part(coalesce(auth.jwt() ->> 'email', ''), '@', 1), ''),
+    'admin')
+$$;
+
+create or replace function public._hr_log(p_accion text, p_detalle jsonb) returns void
+language sql security definer set search_path = public as $$
+  insert into public.hr_registro (quien, accion, detalle) values (public._hr_quien(), p_accion, p_detalle)
+$$;
+
+create or replace function public._hr_sin_permiso() returns jsonb
+language sql immutable as $$
+  select jsonb_build_object('ok', false, 'code', 'perm', 'error', 'Sin permiso: entrá al admin con tu usuario y el código de la app.')
+$$;
+
+create or replace function public._hr_emp_pin(p_emp text) returns text
+language sql stable security definer set search_path = public as $$
+  select coalesce((select e->>'pin' from jsonb_array_elements(coalesce(public._hr_cfg()->'empleados','[]'::jsonb)) e where e->>'id' = p_emp limit 1), '')
+$$;
+
+-- Estado del dispositivo que llama: 'aceptado' | 'pendiente' | null. Si está aceptado anota el último uso.
+create or replace function public._hr_device(p jsonb) returns public.hr_dispositivos
+language plpgsql security definer set search_path = public as $$
+declare t uuid; d public.hr_dispositivos;
+begin
+  begin t := (p->>'token')::uuid; exception when others then return null; end;
+  if t is null then return null; end if;
+  select * into d from public.hr_dispositivos where token = t;
+  if d.id is not null and d.estado = 'aceptado' then
+    update public.hr_dispositivos set last_seen = now() where id = d.id;
+  end if;
+  return d;
+end $$;
+
+create or replace function public._hr_device_ok(p jsonb) returns boolean
+language sql security definer set search_path = public as $$
+  select coalesce((public._hr_device(p)).estado = 'aceptado', false)
+$$;
+
+create or replace function public._hr_no_device(p jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare d public.hr_dispositivos := public._hr_device(p);
+begin
+  if d.id is not null and d.estado = 'pendiente' then
+    return jsonb_build_object('ok', false, 'code', 'device', 'pendiente', true, 'codigo', d.codigo,
+      'error', 'Este dispositivo está esperando que lo acepten en el admin.');
+  end if;
+  return jsonb_build_object('ok', false, 'code', 'device', 'error', 'Dispositivo no autorizado');
+end $$;
+
+create or replace function public._hr_clean_entry(e jsonb) returns jsonb
+language sql immutable as $$
+  select case when e is null or e = 'null'::jsonb then null else jsonb_strip_nulls(e) end
+$$;
+
+create or replace function public._hr_upsert_turno(f date, e text, s text, en jsonb) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if public._hr_clean_entry(en) is null then
+    delete from public.hr_turnos where fecha = f and emp = e and shift = s;
+  else
+    insert into public.hr_turnos (fecha, emp, shift, entry) values (f, e, s, public._hr_clean_entry(en))
+      on conflict (fecha, emp, shift) do update set entry = excluded.entry, updated_at = now();
+  end if;
+end $$;
+
+-- =================== pantalla de fichaje (horarios.terrysburgers.com) ===================
+create or replace function public.hr_ping(p jsonb default '{}'::jsonb) returns jsonb
+language sql as $$ select jsonb_build_object('ok', true, 'data', 'pong') $$;
+
+-- Un dispositivo nuevo pide permiso: la página inventa su clave (token) y la guarda.
+-- Queda pendiente con un código de 4 caracteres que se ve en la pantalla y en el admin.
+create or replace function public.hr_pedir_dispositivo(p jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare t uuid; d public.hr_dispositivos; nom text := left(btrim(coalesce(p->>'nombre','')), 60);
+begin
+  begin t := (p->>'token')::uuid; exception when others then t := null; end;
+  if t is null then return jsonb_build_object('ok', false, 'code', 'bad', 'error', 'Actualizá la página y probá de nuevo.'); end if;
+  select * into d from public.hr_dispositivos where token = t;
+  if d.id is null then
+    delete from public.hr_dispositivos where estado = 'pendiente' and created_at < now() - interval '2 days';
+    if (select count(*) from public.hr_dispositivos where estado = 'pendiente') >= 20 then
+      return jsonb_build_object('ok', false, 'code', 'bad', 'error', 'Hay demasiados dispositivos esperando. Revisá el admin.');
+    end if;
+    insert into public.hr_dispositivos (token, nombre, codigo, agente)
+    values (t, coalesce(nullif(nom,''), 'Sin nombre'), upper(substr(encode(extensions.digest(t::text, 'sha256'), 'hex'), 1, 4)), left(p->>'agente', 120))
+    returning * into d;
+  elsif d.estado = 'pendiente' and nom <> '' then
+    update public.hr_dispositivos set nombre = nom where id = d.id returning * into d;
+  end if;
+  return jsonb_build_object('ok', true, 'data', jsonb_build_object('estado', d.estado, 'codigo', d.codigo));
+end $$;
+
+create or replace function public.hr_check_pin(p jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+begin
+  if not public._hr_device_ok(p) then return public._hr_no_device(p); end if;
+  return jsonb_build_object('ok', true, 'data', jsonb_build_object('ok',
+    public._hr_emp_pin(p->>'emp') = '' or public._hr_emp_pin(p->>'emp') = coalesce(p->>'pin','')));
+end $$;
+
+-- Lo que necesita la pantalla de fichaje: nombres, roles, horarios, alarmas y los fichajes del día.
+create or replace function public.hr_kiosk_data(p jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare c jsonb := public._hr_cfg(); f date := coalesce((p->>'fecha')::date, (now() at time zone 'Europe/Madrid')::date);
+begin
+  if not public._hr_device_ok(p) then return public._hr_no_device(p); end if;
+  return jsonb_build_object('ok', true, 'data', jsonb_build_object(
+    'empleados', (select coalesce(jsonb_agg(jsonb_build_object(
+        'id', e->>'id', 'nombre', coalesce(e->>'nombre',''), 'rol', coalesce(e->>'rol','camarero'),
+        'activo', coalesce((e->>'activo')::boolean, true), 'pinLen', length(coalesce(e->>'pin',''))) order by ord), '[]'::jsonb)
+      from jsonb_array_elements(coalesce(c->'empleados','[]'::jsonb)) with ordinality as t(e, ord)),
+    'turnos', c->'turnos',
+    'fotos', coalesce((c->>'fotos')::boolean, true),
+    'feriados', coalesce(c->'feriados','{}'::jsonb),
+    'alarmas', c->'alarmas',
+    'fecha', to_char(f,'YYYY-MM-DD'),
+    'entradas', (select coalesce(jsonb_object_agg(emp, ent), '{}'::jsonb)
+                 from (select emp, jsonb_object_agg(shift, entry) ent from public.hr_turnos where fecha = f group by emp) x)
+  ));
+end $$;
+
+-- Fichaje de un empleado (verifica SU pin). tipo = 'in' | 'out'. foto = jpeg en base64 (opcional).
+create or replace function public.hr_fichar(p jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  e text := p->>'emp'; f date := (p->>'fecha')::date; s text := p->>'shift'; h text := p->>'hora'; t text := p->>'tipo';
+  pin text; actual jsonb; nuevo jsonb; fid uuid; mins int;
+begin
+  if not public._hr_device_ok(p) then return public._hr_no_device(p); end if;
+  if e is null or f is null or s not in ('m','n') or coalesce(h,'') !~ '^\d{2}:\d{2}$' then
+    return jsonb_build_object('ok', false, 'code', 'bad', 'error', 'Datos incompletos');
+  end if;
+  pin := public._hr_emp_pin(e);
+  if pin <> '' and pin <> coalesce(p->>'pin','') then
+    return jsonb_build_object('ok', false, 'code', 'pin', 'error', 'PIN incorrecto');
+  end if;
+  if coalesce(p->>'foto','') <> '' then
+    insert into public.hr_fotos (data) values (p->>'foto') returning id into fid;
+  end if;
+  select entry into actual from public.hr_turnos where fecha = f and emp = e and shift = s;
+  if t = 'in' then
+    nuevo := jsonb_build_object('src', 'fichaje', 'in', h) || case when fid is null then '{}'::jsonb else jsonb_build_object('fin', fid::text) end;
+  elsif t = 'out' then
+    if actual is null or actual->>'in' is null then
+      return jsonb_build_object('ok', false, 'code', 'bad', 'error', 'No hay entrada fichada para este turno');
+    end if;
+    mins := ((extract(epoch from (h::time - (actual->>'in')::time)) / 60)::int + 1440) % 1440;
+    nuevo := actual || jsonb_build_object('src', 'fichaje', 'out', h, 'min', mins) || case when fid is null then '{}'::jsonb else jsonb_build_object('fout', fid::text) end;
+  else
+    return jsonb_build_object('ok', false, 'code', 'bad', 'error', 'Tipo inválido');
+  end if;
+  perform public._hr_upsert_turno(f, e, s, nuevo);
+  return jsonb_build_object('ok', true, 'data', jsonb_build_object('entry', nuevo));
+end $$;
+
+-- Cierre automático: ficha la salida a todos los que siguen «dentro» en ese turno.
+create or replace function public.hr_auto_close(p jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare f date := (p->>'fecha')::date; s text := p->>'shift'; h text := p->>'hora'; r record; mins int; n int := 0;
+begin
+  if not public._hr_device_ok(p) then return public._hr_no_device(p); end if;
+  if f is null or s not in ('m','n') or coalesce(h,'') !~ '^\d{2}:\d{2}$' then return jsonb_build_object('ok', false, 'code', 'bad', 'error', 'Datos incompletos'); end if;
+  for r in select emp, entry from public.hr_turnos where fecha = f and shift = s and entry->>'in' is not null and coalesce(entry->>'out','') = '' loop
+    mins := ((extract(epoch from (h::time - (r.entry->>'in')::time)) / 60)::int + 1440) % 1440;
+    perform public._hr_upsert_turno(f, r.emp, s, r.entry || jsonb_build_object('src', 'fichaje', 'out', h, 'min', mins, 'auto', true));
+    n := n + 1;
+  end loop;
+  return jsonb_build_object('ok', true, 'data', jsonb_build_object('cerrados', n));
+end $$;
+
+-- =================== admin: solapa Personal ===================
+-- Todo (config con los PIN de los empleados y sueldos, turnos de los últimos 15 meses, ajustes).
+create or replace function public.hr_load(p jsonb default '{}'::jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare desde date := coalesce((p->>'desde')::date, (current_date - interval '15 months')::date);
+begin
+  if not public.es_admin() then return public._hr_sin_permiso(); end if;
+  return jsonb_build_object('ok', true, 'data', jsonb_build_object(
+    'config', public._hr_cfg(),
+    'turnos', (select coalesce(jsonb_agg(jsonb_build_object('fecha', to_char(fecha,'YYYY-MM-DD'), 'emp', emp, 'shift', shift, 'entry', entry)), '[]'::jsonb)
+               from public.hr_turnos where fecha >= desde),
+    'ajustes', (select coalesce(jsonb_agg(jsonb_build_object('key', mes, 'emp', emp, 'min', min, 'extra', extra, 'nota', nota)), '[]'::jsonb) from public.hr_ajustes_mes),
+    'pendientes', (select count(*) from public.hr_dispositivos where estado = 'pendiente')
+  ));
+end $$;
+
+create or replace function public.hr_save_config(p jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare nueva jsonb; vieja jsonb := public._hr_cfg();
+begin
+  if not public.es_admin() then return public._hr_sin_permiso(); end if;
+  if jsonb_typeof(p->'config') is distinct from 'object' then return jsonb_build_object('ok', false, 'code', 'bad', 'error', 'Config inválida'); end if;
+  nueva := (p->'config') - 'duenos' - 'pinAdmin';
+  perform public._hr_log('config', jsonb_build_object('cambios', (select coalesce(jsonb_agg(k), '[]'::jsonb)
+    from (select key k from jsonb_each(nueva) union select key from jsonb_each(vieja)) x where nueva->k is distinct from vieja->k)));
+  insert into public.hr_config (id, data) values (1, nueva)
+    on conflict (id) do update set data = excluded.data, updated_at = now();
+  return jsonb_build_object('ok', true, 'data', true);
+end $$;
+
+create or replace function public.hr_set_turno(p jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+begin
+  if not public.es_admin() then return public._hr_sin_permiso(); end if;
+  perform public._hr_upsert_turno((p->>'fecha')::date, p->>'emp', p->>'shift',
+    case when public._hr_clean_entry(p->'entry') is null then null else public._hr_clean_entry(p->'entry') || jsonb_build_object('por', public._hr_quien()) end);
+  perform public._hr_log('turno', jsonb_build_object('fecha', p->>'fecha', 'emp', p->>'emp', 'turno', p->>'shift', 'entry', public._hr_clean_entry(p->'entry')));
+  return jsonb_build_object('ok', true, 'data', true);
+end $$;
+
+-- changes = { "2026-09-13": { "e1": { "m": entry|null, "n": entry|null } } }
+create or replace function public.hr_set_turnos(p jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare d record; e record; s record; n int := 0; q text := public._hr_quien();
+begin
+  if not public.es_admin() then return public._hr_sin_permiso(); end if;
+  for d in select * from jsonb_each(coalesce(p->'changes','{}'::jsonb)) loop
+    for e in select * from jsonb_each(d.value) loop
+      for s in select * from jsonb_each(e.value) loop
+        perform public._hr_upsert_turno(d.key::date, e.key, s.key,
+          case when public._hr_clean_entry(s.value) is null then null else public._hr_clean_entry(s.value) || jsonb_build_object('por', q) end);
+        n := n + 1;
+      end loop;
+    end loop;
+  end loop;
+  perform public._hr_log('turnos_lote', jsonb_build_object('n', n,
+    'desde', (select min(key) from jsonb_each(coalesce(p->'changes','{}'::jsonb))),
+    'hasta', (select max(key) from jsonb_each(coalesce(p->'changes','{}'::jsonb)))));
+  return jsonb_build_object('ok', true, 'data', n);
+end $$;
+
+create or replace function public.hr_set_ajuste(p jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+begin
+  if not public.es_admin() then return public._hr_sin_permiso(); end if;
+  insert into public.hr_ajustes_mes (mes, emp, min, extra, nota)
+    values (p->>'key', p->>'emp', coalesce((p->'data'->>'min')::int, 0), coalesce((p->'data'->>'extra')::numeric, 0), coalesce(p->'data'->>'nota',''))
+    on conflict (mes, emp) do update set min = excluded.min, extra = excluded.extra, nota = excluded.nota;
+  perform public._hr_log('ajuste_sueldo', jsonb_build_object('mes', p->>'key', 'emp', p->>'emp', 'min', p->'data'->'min', 'extra', p->'data'->'extra'));
+  return jsonb_build_object('ok', true, 'data', true);
+end $$;
+
+create or replace function public.hr_get_foto(p jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare b text;
+begin
+  if not public.es_admin() then return public._hr_sin_permiso(); end if;
+  begin select data into b from public.hr_fotos where id = (p->>'id')::uuid; exception when others then b := null; end;
+  return jsonb_build_object('ok', true, 'data', jsonb_build_object('b64', b));
+end $$;
+
+-- Corregir, agregar o borrar un fichaje (las fotos se conservan; queda en el registro).
+create or replace function public.hr_edit_fichaje(p jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare f date := (p->>'fecha')::date; e text := p->>'emp'; s text := p->>'shift'; hin text := coalesce(p->>'in',''); hout text := coalesce(p->>'out','');
+  actual jsonb; nuevo jsonb; mins int;
+begin
+  if not public.es_admin() then return public._hr_sin_permiso(); end if;
+  if f is null or coalesce(e,'') = '' or s not in ('m','n') then return jsonb_build_object('ok', false, 'code', 'bad', 'error', 'Datos incompletos'); end if;
+  select entry into actual from public.hr_turnos where fecha = f and emp = e and shift = s;
+  if coalesce((p->>'borrar')::boolean, false) then
+    perform public._hr_log('fichaje_borrado', jsonb_build_object('fecha', p->>'fecha', 'emp', e, 'turno', s, 'antes', jsonb_build_object('in', actual->>'in', 'out', actual->>'out')));
+    delete from public.hr_turnos where fecha = f and emp = e and shift = s;
+    return jsonb_build_object('ok', true, 'data', jsonb_build_object('entry', null));
+  end if;
+  if hin !~ '^\d{2}:\d{2}$' or (hout <> '' and hout !~ '^\d{2}:\d{2}$') then return jsonb_build_object('ok', false, 'code', 'bad', 'error', 'Hora inválida'); end if;
+  nuevo := (coalesce(actual, '{}'::jsonb) - 'out' - 'min' - 'auto') || jsonb_build_object('src', 'fichaje', 'in', hin, 'edit', public._hr_quien());
+  if hout <> '' then
+    mins := ((extract(epoch from (hout::time - hin::time)) / 60)::int + 1440) % 1440;
+    nuevo := nuevo || jsonb_build_object('out', hout, 'min', mins);
+  end if;
+  perform public._hr_upsert_turno(f, e, s, nuevo);
+  perform public._hr_log('fichaje_edit', jsonb_build_object('fecha', p->>'fecha', 'emp', e, 'turno', s,
+    'antes', jsonb_build_object('in', actual->>'in', 'out', actual->>'out'), 'despues', jsonb_build_object('in', hin, 'out', nullif(hout,''))));
+  return jsonb_build_object('ok', true, 'data', jsonb_build_object('entry', nuevo));
+end $$;
+
+create or replace function public.hr_get_log(p jsonb default '{}'::jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare lim int := least(greatest(coalesce((p->>'limit')::int, 150), 1), 500);
+begin
+  if not public.es_admin() then return public._hr_sin_permiso(); end if;
+  return jsonb_build_object('ok', true, 'data', (select coalesce(jsonb_agg(jsonb_build_object(
+      'ts', to_char(ts at time zone 'Europe/Madrid','DD/MM/YYYY HH24:MI'), 'dueno', quien, 'accion', accion, 'detalle', detalle) order by ts desc, id desc), '[]'::jsonb)
+    from (select * from public.hr_registro order by ts desc, id desc limit lim) r));
+end $$;
+
+create or replace function public.hr_dispositivos(p jsonb default '{}'::jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+begin
+  if not public.es_admin() then return public._hr_sin_permiso(); end if;
+  return jsonb_build_object('ok', true, 'data', (select coalesce(jsonb_agg(jsonb_build_object(
+    'id', id, 'nombre', nombre, 'codigo', codigo, 'estado', estado, 'por', autorizado_por, 'agente', agente,
+    'creado', to_char(created_at at time zone 'Europe/Madrid','DD/MM/YYYY HH24:MI'),
+    'visto', to_char(last_seen at time zone 'Europe/Madrid','DD/MM/YYYY HH24:MI'))
+    order by (estado = 'pendiente') desc, created_at), '[]'::jsonb) from public.hr_dispositivos));
+end $$;
+
+-- Aceptar un dispositivo pendiente y/o cambiarle el nombre.
+create or replace function public.hr_dispositivo_guardar(p jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare d public.hr_dispositivos; nom text := left(btrim(coalesce(p->>'nombre','')), 60); acepta boolean := coalesce((p->>'aceptar')::boolean, false);
+begin
+  if not public.es_admin() then return public._hr_sin_permiso(); end if;
+  select * into d from public.hr_dispositivos where id = (p->>'id')::int;
+  if d.id is null then return jsonb_build_object('ok', false, 'code', 'bad', 'error', 'Ese dispositivo ya no existe'); end if;
+  update public.hr_dispositivos set
+      nombre = coalesce(nullif(nom,''), nombre),
+      estado = case when acepta then 'aceptado' else estado end,
+      aceptado = case when acepta and estado <> 'aceptado' then now() else aceptado end,
+      autorizado_por = case when acepta and estado <> 'aceptado' then public._hr_quien() else autorizado_por end,
+      last_seen = case when acepta and estado <> 'aceptado' then now() else last_seen end
+    where id = d.id;
+  if acepta and d.estado <> 'aceptado' then
+    perform public._hr_log('dispositivo_alta', jsonb_build_object('nombre', coalesce(nullif(nom,''), d.nombre)));
+  elsif nom <> '' and nom <> d.nombre then
+    perform public._hr_log('dispositivo_nombre', jsonb_build_object('antes', d.nombre, 'nombre', nom));
+  end if;
+  return jsonb_build_object('ok', true, 'data', true);
+end $$;
+
+-- Rechazar un pendiente o dar de baja uno aceptado (deja de poder fichar al instante).
+create or replace function public.hr_dispositivo_borrar(p jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare d public.hr_dispositivos;
+begin
+  if not public.es_admin() then return public._hr_sin_permiso(); end if;
+  delete from public.hr_dispositivos where id = (p->>'id')::int returning * into d;
+  if d.id is not null then
+    perform public._hr_log(case when d.estado = 'aceptado' then 'dispositivo_baja' else 'dispositivo_rechazo' end, jsonb_build_object('nombre', d.nombre));
+  end if;
+  return jsonb_build_object('ok', true, 'data', true);
+end $$;
+
+-- ---------- permisos ----------
+revoke execute on function public._hr_cfg(), public._hr_quien(), public._hr_log(text, jsonb), public._hr_emp_pin(text),
+  public._hr_device(jsonb), public._hr_device_ok(jsonb), public._hr_no_device(jsonb), public._hr_upsert_turno(date, text, text, jsonb)
+  from public, anon, authenticated;
+revoke execute on function public.hr_ping(jsonb), public.hr_pedir_dispositivo(jsonb), public.hr_check_pin(jsonb),
+  public.hr_kiosk_data(jsonb), public.hr_fichar(jsonb), public.hr_auto_close(jsonb) from public;
+grant execute on function public.hr_ping(jsonb), public.hr_pedir_dispositivo(jsonb), public.hr_check_pin(jsonb),
+  public.hr_kiosk_data(jsonb), public.hr_fichar(jsonb), public.hr_auto_close(jsonb) to anon, authenticated;
+revoke execute on function public.hr_load(jsonb), public.hr_save_config(jsonb), public.hr_set_turno(jsonb), public.hr_set_turnos(jsonb),
+  public.hr_set_ajuste(jsonb), public.hr_get_foto(jsonb), public.hr_edit_fichaje(jsonb), public.hr_get_log(jsonb),
+  public.hr_dispositivos(jsonb), public.hr_dispositivo_guardar(jsonb), public.hr_dispositivo_borrar(jsonb) from public, anon;
+grant execute on function public.hr_load(jsonb), public.hr_save_config(jsonb), public.hr_set_turno(jsonb), public.hr_set_turnos(jsonb),
+  public.hr_set_ajuste(jsonb), public.hr_get_foto(jsonb), public.hr_edit_fichaje(jsonb), public.hr_get_log(jsonb),
+  public.hr_dispositivos(jsonb), public.hr_dispositivo_guardar(jsonb), public.hr_dispositivo_borrar(jsonb) to authenticated;
+
+notify pgrst, 'reload schema';
+
