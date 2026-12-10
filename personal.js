@@ -229,15 +229,19 @@ table.pgrid{border-collapse:separate;border-spacing:0;width:100%;table-layout:fi
 .panel input.pin{width:80px;letter-spacing:.2em}
 .panel input.short{width:80px}
 .panel a{color:var(--camarero)}
-.emprow{display:grid;grid-template-columns:24px minmax(110px,1fr) 118px 78px auto;gap:8px;align-items:center;margin-bottom:8px}
+.emprow{display:grid;grid-template-columns:24px minmax(110px,1fr) 118px 78px auto 22px;gap:8px;align-items:center;margin-bottom:8px}
 .emprow input[type=text],.emprow select{width:100%;min-width:0}
 .emprow input.pin{width:78px}
 @media (max-width:520px){.emprow{grid-template-columns:24px 1fr 1fr;grid-template-rows:auto auto}.emprow .tog{grid-column:3}}
 .emprow .idx{font-family:var(--display);font-size:18px;color:var(--muted)}
 .emprow .tog{display:flex;align-items:center;gap:5px;font-size:13px;color:var(--ink-2);white-space:nowrap}
 .emprow.off input[type=text]{color:var(--muted)}
+.emprow .x{font-size:15px;padding:0}
+#empBorr h3{font-family:var(--display);font-size:20px;letter-spacing:.03em;margin:16px 0 4px;color:var(--ink-2)}
+#empBorr p{font-size:13px;color:var(--muted);margin:0 0 6px}
+.borr-item{display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px dashed var(--line);color:var(--ink-2)}
 .fest-item{display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px dashed var(--line)}
-.fest-item .x,.dev-item .x{background:none;border:0;color:var(--danger);font-weight:700}
+.fest-item .x,.dev-item .x,.emprow .x{background:none;border:0;color:var(--danger);font-weight:700}
 .savebar{position:sticky;bottom:0;background:var(--surface);border:1px solid var(--line);border-radius:12px;margin-top:18px;padding:12px 16px;display:flex;gap:10px;align-items:center;z-index:5}
 .savebar .msg{color:var(--ok);font-weight:600;font-size:14px}
 .note{background:var(--surface-2);border-radius:8px;padding:10px 12px;font-size:13px;color:var(--ink-2)}
@@ -350,9 +354,10 @@ const HTML=`
     <div>
       <div class="panel" style="margin-bottom:18px">
         <h2>Empleados</h2>
-        <p>Los lugares sin nombre no aparecen en la grilla. El PIN es el que usan para fichar (dejalo vacío si no querés pedirlo).</p>
+        <p>Los lugares sin nombre no aparecen en la grilla. El PIN es el que usan para fichar (dejalo vacío si no querés pedirlo). Sin «activo» no puede fichar y deja de aparecer en lo que viene (en semanas y meses donde trabajó sigue apareciendo). ✕ borra a quien ya no trabaja, sin tocar lo que fichó.</p>
         <div id="empList"></div>
         <div class="row"><button class="btn" id="empAdd" type="button">+ Agregar lugar</button></div>
+        <div id="empBorr"></div>
       </div>
       <div class="panel" id="panelDev" style="margin-bottom:18px">
         <h2>Dispositivos para fichar</h2>
@@ -575,7 +580,18 @@ function minutosDe(entry,shift){
 const realMin=e=>{if(!e||!e.in||!e.out)return 0;let x=hm2min(e.out)-hm2min(e.in);if(x<0)x+=1440;return x;};
 const getEntry=(fecha,emp,shift)=>{const m=meses[mk(fecha)];return m&&m.turnos[fecha]&&m.turnos[fecha][emp]&&m.turnos[fecha][emp][shift]||null;};
 const esFestivo=f=>Object.prototype.hasOwnProperty.call(config.feriados,f);
-const empActivos=()=>config.empleados.filter(e=>(e.nombre||'').trim());
+const empActivos=()=>config.empleados.filter(e=>(e.nombre||'').trim());   // todos los que tienen nombre (para el historial)
+const vigente=e=>e.activo!==false&&!e.borrado;
+const empVigentes=()=>empActivos().filter(vigente);                          // los que trabajan hoy
+// Los de un período: los vigentes + los inactivos o borrados que tienen algo cargado en esas fechas
+// (así lo viejo queda igual y de acá en adelante ya no aparecen).
+function empPeriodo(fechas,key){
+  return empActivos().filter(e=>{
+    if(vigente(e)) return true;
+    for(const f of fechas){ const m=meses[mk(f)]; const c=m&&m.turnos[f]&&m.turnos[f][e.id]; if(c&&(c.m||c.n)) return true; }
+    const aj=key&&meses[key]&&meses[key].ajustes&&meses[key].ajustes[e.id]; return !!(aj&&(aj.min||aj.extra));
+  });
+}
 function resumen(emp,fechas){
   const r={min:0,festMin:0,m:0,n:0,dias:0,real:0,fich:0,abiertos:0};
   for(const f of fechas){let dia=false;for(const s of ['m','n']){const e=getEntry(f,emp,s);if(!e)continue;const mn=minutosDe(e,s);r.min+=mn;r[s]++;dia=true;if(esFestivo(f))r.festMin+=mn;
@@ -670,7 +686,7 @@ function enlazar(){
   $('plSave').onclick=async()=>{await store.saveConfig();plDirty=false;$('plMsg').textContent='Horario habitual guardado ✓';setTimeout(()=>$('plMsg').textContent='',2500);};
   $('plApply').onclick=async()=>{
     const dias=diasMes(mesVista),key=mk(dias[0]);const changes={};let n=0;
-    for(const e of empActivos()){const t=plantillaDe(e.id);for(const f of dias){const i=(fromIso(f).getDay()+6)%7;for(const s of ['m','n']){if(t[s][i]&&!getEntry(f,e.id,s)){((changes[f]=changes[f]||{})[e.id]=changes[f][e.id]||{})[s]={src:'plan'};n++;}}}}
+    for(const e of empVigentes()){const t=plantillaDe(e.id);for(const f of dias){const i=(fromIso(f).getDay()+6)%7;for(const s of ['m','n']){if(t[s][i]&&!getEntry(f,e.id,s)){((changes[f]=changes[f]||{})[e.id]=changes[f][e.id]||{})[s]={src:'plan'};n++;}}}}
     if(plDirty){await store.saveConfig();plDirty=false;}
     if(!n){$('plMsg').textContent='No había nada nuevo para agregar';setTimeout(()=>$('plMsg').textContent='',2500);return;}
     await store.setTurnosBatch(key,changes);
@@ -691,7 +707,7 @@ function enlazar(){
   $('mNext').onclick=()=>{mesVista=new Date(mesVista.getFullYear(),mesVista.getMonth()+1,1);renderAll();};
   $('mHoy').onclick=()=>{const n=new Date();mesVista=new Date(n.getFullYear(),n.getMonth(),1);renderAll();};
   $('btnCsv').onclick=()=>{
-    const dias=diasMes(mesVista); const emps=empActivos();
+    const dias=diasMes(mesVista); const emps=empPeriodo(dias,mk(dias[0]));
     const lines=[['Empleado','Rol','Fecha','Turno','Origen','Entrada','Salida','Minutos contados','Minutos reales','Festivo']];
     for(const e of emps)for(const f of dias)for(const s of ['m','n']){const en=getEntry(f,e.id,s);if(!en)continue;lines.push([e.nombre,rolLabel(e.rol),f,config.turnos[s].nombre,en.src,en.in||'',en.out||'',minutosDe(en,s),en.out?realMin(en):'',esFestivo(f)?'si':'no']);}
     lines.push([]);lines.push(['Resumen']);lines.push(['Empleado','Rol','Mañanas','Noches','Días','Horas','Horas reales fichadas','Turnos fichados','Horas festivo']);
@@ -715,7 +731,7 @@ function enlazar(){
   $('btnCsvS').onclick=()=>{
     const dias=diasMes(mesVista),key=mk(dias[0]);
     const lines=[['Empleado','Rol','Modo','Tarifa €/h','Sueldo €','Horas del mes','Ajuste horas','Horas a pagar','Horas festivo','Plus festivo €','Extra €','Total €']];
-    for(const e of empActivos()){const c=calcPago(e,dias,key);lines.push([e.nombre,rolLabel(e.rol),c.p.modo,c.p.modo==='hora'?c.tarifaEq:'',c.p.modo==='mensual'?c.p.sueldo:'',(c.r.min/60).toFixed(2),((c.aj.min||0)/60).toFixed(2),c.h.toFixed(2),c.hf.toFixed(2),c.plusFest.toFixed(2),(c.aj.extra||0).toFixed(2),c.total.toFixed(2)]);}
+    for(const e of empPeriodo(dias,key)){const c=calcPago(e,dias,key);lines.push([e.nombre,rolLabel(e.rol),c.p.modo,c.p.modo==='hora'?c.tarifaEq:'',c.p.modo==='mensual'?c.p.sueldo:'',(c.r.min/60).toFixed(2),((c.aj.min||0)/60).toFixed(2),c.h.toFixed(2),c.hf.toFixed(2),c.plusFest.toFixed(2),(c.aj.extra||0).toFixed(2),c.total.toFixed(2)]);}
     bajarCsv(`sueldos-${key}.csv`,lines);
   };
 
@@ -733,6 +749,17 @@ function enlazar(){
   $('v-ajustes').addEventListener('input',e=>{ if(e.target.closest('#devList')) return; ajustesDirty=true;$('saveMsg').textContent='Hay cambios sin guardar';});
   $('fAdd').onclick=()=>{const f=$('fDate').value;if(!f)return;leerEmpleados();config.feriados[f]=$('fName').value.trim();$('fDate').value='';$('fName').value='';renderFestList();ajustesDirty=true;$('saveMsg').textContent='Hay cambios sin guardar';};
   $('festList').addEventListener('click',e=>{const b=e.target.closest('.x');if(!b)return;delete config.feriados[b.dataset.f];renderFestList();ajustesDirty=true;$('saveMsg').textContent='Hay cambios sin guardar';});
+  $('empList').addEventListener('click',e=>{
+    const b=e.target.closest('[data-borrar]'); if(!b) return; leerEmpleados();
+    const emp=config.empleados[+b.dataset.borrar]; if(!emp) return;
+    if(!confirm(`¿Borrar a ${emp.nombre}? Deja de aparecer en la pantalla de fichaje y en lo que viene. Lo que ya fichó, sus turnos y sueldos anteriores quedan igual. Se puede restaurar. Después tocá «Guardar cambios».`)) return;
+    emp.borrado=true; emp.activo=false; ajustesDirty=true; renderEmpleados(); $('saveMsg').textContent='Hay cambios sin guardar';
+  });
+  $('empBorr').addEventListener('click',e=>{
+    const b=e.target.closest('[data-restaurar]'); if(!b) return; leerEmpleados();
+    const emp=config.empleados[+b.dataset.restaurar]; if(!emp) return;
+    delete emp.borrado; emp.activo=true; ajustesDirty=true; renderEmpleados(); $('saveMsg').textContent='Hay cambios sin guardar';
+  });
   $('empAdd').onclick=()=>{
     leerEmpleados();
     const usados=new Set(config.empleados.map(e=>e.id)); let n=config.empleados.length+1; while(usados.has('e'+n)) n++;
@@ -769,7 +796,7 @@ function renderSemana(){
   const a=fromIso(dias[0]),b=fromIso(dias[6]);
   $('wTitle').innerHTML=`${a.getDate()} ${MESES[a.getMonth()].slice(0,3)} – ${b.getDate()} ${MESES[b.getMonth()].slice(0,3)} ${b.getFullYear()}<small>Semana ${isoWeek(a)}</small>`;
   const hoy=iso(new Date());
-  const emps=empActivos();
+  const emps=empPeriodo(dias);
   let h='<thead><tr><th class="emp">Empleado</th>';
   for(const f of dias){const d=fromIso(f);const fest=esFestivo(f);
     h+=`<th class="day ${fest?'festivo':''} ${f===hoy?'hoy':''}"><div class="dow">${DOWS[(d.getDay()+6)%7]}</div><div class="dn">${d.getDate()} ${fest?'<span class="fbadge">Festivo</span>':''}</div>${fest?`<div class="fname">${esc(config.feriados[f]||'')}</div>`:''}<button class="fest" data-f="${f}">${fest?'quitar festivo':'festivo'}</button></th>`;}
@@ -827,7 +854,7 @@ function closePop(){ if(!R) return; $('pop').classList.remove('on'); popCtx=null
 let plDirty=false;
 function plantillaDe(id){const t=config.plantilla[id]||{};return {m:[...Array(7)].map((_,i)=>!!(t.m&&t.m[i])),n:[...Array(7)].map((_,i)=>!!(t.n&&t.n[i]))};}
 function renderPlantilla(){
-  const emps=empActivos();
+  const emps=empVigentes();
   let h='<thead><tr><th>Empleado</th>'+DOWS.map(d=>`<th>${d}</th>`).join('')+'<th>Horas/sem</th></tr></thead><tbody>';
   for(const e of emps){const t=plantillaDe(e.id);let min=0;
     h+=`<tr><td>${esc(e.nombre)} <span class="rol ${e.rol}">${rolLabel(e.rol)}</span></td>`;
@@ -840,7 +867,7 @@ function renderPlan(){
   const dias=diasMes(mesVista);
   $('pTitle').innerHTML=`${MESES[mesVista.getMonth()]} ${mesVista.getFullYear()}<small>planificación</small>`;
   renderPlantilla();
-  const hoy=iso(new Date());const emps=empActivos();
+  const hoy=iso(new Date());const emps=empPeriodo(dias);
   let h='<thead><tr><th class="emp">Empleado</th>';
   for(const f of dias){const d=fromIso(f);const w=(d.getDay()+6)%7;h+=`<th class="d ${esFestivo(f)?'festivo':''} ${w>=5?'fin':''} ${f===hoy?'hoy':''}"><div class="dow">${DOWS[w].slice(0,1)}</div><div class="dn">${d.getDate()}</div></th>`;}
   h+='<th class="tot">Mes</th></tr></thead><tbody>';
@@ -865,7 +892,7 @@ function renderPlan(){
 function renderMes(){
   const dias=diasMes(mesVista); const key=mk(dias[0]);
   $('mTitle').innerHTML=`${MESES[mesVista.getMonth()]} ${mesVista.getFullYear()}<small>${dias.length} días</small>`;
-  const emps=empActivos();
+  const emps=empPeriodo(dias,key);
   const sems=[]; let cur=monday(fromIso(dias[0])); const fin=fromIso(dias[dias.length-1]);
   while(cur<=fin){const ds=[...Array(7)].map((_,i)=>iso(addDays(cur,i))).filter(f=>mk(f)===key);sems.push(ds);cur=addDays(cur,7);}
   const rows=emps.map(e=>({e,r:resumen(e.id,dias),sem:sems.map(ds=>resumen(e.id,ds).min)}));
@@ -898,7 +925,7 @@ function renderSueldos(){
   const dias=diasMes(mesVista),key=mk(dias[0]);
   $('sTitle').innerHTML=`${MESES[mesVista.getMonth()]} ${mesVista.getFullYear()}<small>sueldos</small>`;
   $('sBase').value=config.pagos.base||'turno'; $('sRec').value=String(config.pagos.recargo||0).replace('.',',');
-  const emps=empActivos(); const rows=emps.map(e=>({e,c:calcPago(e,dias,key)}));
+  const emps=empPeriodo(dias,key); const rows=emps.map(e=>({e,c:calcPago(e,dias,key)}));
   const tot=rows.reduce((a,x)=>a+x.c.total,0), totH=rows.reduce((a,x)=>a+x.c.h,0), totFest=rows.reduce((a,x)=>a+x.c.plusFest,0), totExtra=rows.reduce((a,x)=>a+(x.c.aj.extra||0),0);
   $('sCards').innerHTML=`
     <div class="card"><div class="k">Total a pagar</div><div class="v num">${fmtEur(tot)}</div><div class="s">${emps.length} personas</div></div>
@@ -933,7 +960,7 @@ function rangoFichajes(){
 }
 function renderFichajes(){
   const sel=$('fEmp'); const emps=empActivos(); const cur=sel.value;
-  sel.innerHTML='<option value="">Todos</option>'+emps.map(e=>`<option value="${e.id}" ${e.id===cur?'selected':''}>${esc(e.nombre)}</option>`).join('');
+  sel.innerHTML='<option value="">Todos</option>'+emps.map(e=>`<option value="${e.id}" ${e.id===cur?'selected':''}>${esc(e.nombre)}${e.borrado?' (borrado)':vigente(e)?'':' (inactivo)'}</option>`).join('');
   const [d0,d1]=rangoFichajes(); const fe=sel.value;
   const ks=[]; for(let d=fromIso(d0);iso(d)<=d1;d=new Date(d.getFullYear(),d.getMonth()+1,1)) ks.push(mk(iso(d)));
   const rows=[];
@@ -962,10 +989,10 @@ function renderFichajes(){
 let feCtx=null;
 function abrirFichaje(f,e,sh){
   const en=f?getEntry(f,e,sh):null; feCtx={nuevo:!en,f,e,sh};
-  $('feEmp').innerHTML=empActivos().map(x=>`<option value="${x.id}">${esc(x.nombre)}</option>`).join('');
+  $('feEmp').innerHTML=(en?empActivos():empVigentes()).map(x=>`<option value="${x.id}">${esc(x.nombre)}</option>`).join('');
   $('feTitle').textContent=en?'Editar fichaje':'Agregar fichaje';
   $('feSub').textContent=en?(en.edit?`Ya fue corregido por ${en.edit}. `:'')+'Las fotos se conservan.':'Para cargar un fichaje que no se hizo desde la pantalla del local.';
-  $('feEmp').value=e||(empActivos()[0]||{}).id||''; $('feFecha').value=f||iso(new Date()); $('feShift').value=sh||turnoActual();
+  $('feEmp').value=e||(empVigentes()[0]||{}).id||''; $('feFecha').value=f||iso(new Date()); $('feShift').value=sh||turnoActual();
   $('feIn').value=en?en.in:config.turnos[$('feShift').value].ini; $('feOut').value=en&&en.out?en.out:'';
   ['feEmp','feFecha','feShift'].forEach(id=>$(id).disabled=!!en);
   $('feDel').style.display=en?'':'none'; $('feErr').textContent=''; $('fEdit').classList.add('on');
@@ -996,7 +1023,9 @@ let ajustesDirty=false, ajustesRendered=false;
 function renderAjustesIfIdle(){ if(vista==='ajustes'&&!ajustesDirty) renderAjustes(true); }
 function leerEmpleados(){ qa('#empList .emprow').forEach(row=>{const e=config.empleados[+row.dataset.i]; if(!e) return; row.querySelectorAll('[data-k]').forEach(inp=>{e[inp.dataset.k]=inp.type==='checkbox'?inp.checked:inp.value.trim();});}); }
 function renderEmpleados(){
-  $('empList').innerHTML=config.empleados.map((e,i)=>`<div class="emprow ${e.nombre?'':'off'}" data-i="${i}"><span class="idx">${i+1}</span><input type="text" placeholder="Lugar libre" value="${esc(e.nombre)}" data-k="nombre"><select data-k="rol">${Object.keys(ROLES).map(k=>`<option value="${k}" ${e.rol===k?'selected':''}>${ROLES[k].label}</option>`).join('')}</select><input type="text" class="pin" inputmode="numeric" maxlength="6" placeholder="PIN" value="${esc(e.pin)}" data-k="pin"><label class="tog"><input type="checkbox" ${e.activo?'checked':''} data-k="activo">activo</label></div>`).join('');
+  const borr=config.empleados.map((e,i)=>({e,i})).filter(x=>x.e.borrado);
+  $('empBorr').innerHTML=borr.length?`<h3>Ya no trabajan</h3><p>No aparecen en la pantalla de fichaje ni en lo que viene. Sus turnos, fichajes y sueldos de antes quedan igual.</p>`+borr.map(({e,i})=>`<div class="borr-item"><span><b>${esc(e.nombre)}</b> <span class="rol ${e.rol}">${rolLabel(e.rol)}</span></span><button class="btn mini2" type="button" data-restaurar="${i}">Restaurar</button></div>`).join(''):'';
+  $('empList').innerHTML=config.empleados.map((e,i)=>e.borrado?'':`<div class="emprow ${e.nombre&&e.activo!==false?'':'off'}" data-i="${i}"><span class="idx">${i+1}</span><input type="text" placeholder="Lugar libre" value="${esc(e.nombre)}" data-k="nombre"><select data-k="rol">${Object.keys(ROLES).map(k=>`<option value="${k}" ${e.rol===k?'selected':''}>${ROLES[k].label}</option>`).join('')}</select><input type="text" class="pin" inputmode="numeric" maxlength="6" placeholder="PIN" value="${esc(e.pin)}" data-k="pin"><label class="tog"><input type="checkbox" ${e.activo?'checked':''} data-k="activo">activo</label><button class="x" type="button" data-borrar="${i}" title="Borrar (ya no trabaja)" ${e.nombre?'':'hidden'}>✕</button></div>`).join('');
 }
 function renderAjustes(force){
   if(ajustesRendered&&!force)return; ajustesRendered=true;
