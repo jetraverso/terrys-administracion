@@ -209,6 +209,11 @@ body.redimensionando,body.redimensionando *{cursor:col-resize!important;user-sel
 .wtabla .wh{font-variant-numeric:tabular-nums;font-weight:700;width:56px}
 .wtabla .wp{white-space:nowrap;width:50px}
 .wtabla .wa{width:1%}
+.wtabla .wa2{display:flex;gap:6px}
+.modal .wedit{display:grid;grid-template-columns:1fr 1fr;gap:0 12px}
+.modal .wedit .full{grid-column:1/-1}
+.modal .wedit input,.modal .wedit textarea,.modal .wedit select{width:100%;padding:10px 12px;border:1px solid var(--line-2);border-radius:8px;background:var(--paper);color:inherit;font:inherit}
+.modal .wedit textarea{height:auto;white-space:pre-wrap;font-size:14px}
 .wtabla select,.wcon select{padding:5px 8px;border:1px solid var(--line-2);border-radius:8px;background:var(--surface);color:inherit}
 /* reservas (v3.31): verde = confirmada, naranja = pendiente, rojo = ya pasó */
 .wweb{--r-ok:#4ecb7c;--r-pend:#f7a823;--r-pas:#ef5b52}
@@ -771,7 +776,7 @@ button.wcal-d{cursor:pointer} button.wcal-d:hover{filter:brightness(1.18)}
 const SUPABASE_URL='https://cgkpklimplpedgxbgzvu.supabase.co';
 const SUPABASE_KEY='sb_publishable_yG1hrdoynoxBBYh9LX7QpA_we_bb_qC';
 
-const VERSION='3.39';
+const VERSION='3.40';
 
 /* Solapas. Para sumar otra sociedad con la misma planilla, agregá una línea
    con otro "empresa". Las solapas de otro tipo se agregan más adelante. */
@@ -1238,6 +1243,11 @@ const sumaPers=l=>l.reduce((a,r)=>a+(+r.personas||0),0);
 // Una reserva «ya pasó» si es de un día anterior o si es de hoy y su hora fue hace más de 2 horas.
 function limitePasada(){ const d=new Date(Date.now()-2*3600e3); return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`; }
 const resPasada=(r,lim)=>`${r.fecha} ${String(r.hora).slice(0,5)}`<=lim;
+// Turno cerrado: las de hoy del mediodía desde las 15:30 y las de la noche desde las 23:00 (y las de días anteriores).
+// En «Próximas» se ocultan de la lista (siguen en el calendario y con «Mostrar ocultas»).
+const RES_CIERRE={m:'15:30',n:'23:00'};
+function resTurnoCerrado(r,hoy){ if(r.fecha<hoy) return true; if(r.fecha>hoy) return false; const d=new Date(); return `${pad(d.getHours())}:${pad(d.getMinutes())}`>=RES_CIERRE[resNoche(r)?'n':'m']; }
+let webResPorId=new Map();
 // Calendario: por día, personas del mediodía y de la noche (pendientes + confirmadas).
 // Colores como en la lista: verde = todo confirmado, naranja = hay alguna sin confirmar, rojo = día pasado.
 function panelCalendario(lista,hoy){
@@ -1305,7 +1315,10 @@ async function renderWeb(){
   if(tk!==repTk||vista!=='web') return;
   webAvDatos=avisos;
   const pendR=res.filter(r=>r.estado==='pendiente').length, pendC=con.filter(c=>c.estado==='nueva').length;
-  const ocultas=res.filter(resOculta).length, ver=webOcultas?res:res.filter(r=>!resOculta(r));
+  const cerradas=webVer==='proximas'?res.filter(r=>!resOculta(r)&&resTurnoCerrado(r,hoy)).length:0;
+  const escondida=r=>resOculta(r)||(webVer==='proximas'&&resTurnoCerrado(r,hoy));
+  const ocultas=res.filter(escondida).length, ver=webOcultas?res:res.filter(r=>!escondida(r));
+  webResPorId=new Map(res.map(r=>[r.id,r]));
   const optEst=(map,v)=>Object.entries(map).map(([k,t])=>`<option value="${k}"${k===v?' selected':''}>${t}</option>`).join('');
   const lim=limitePasada();
   // reservas agrupadas por día
@@ -1320,11 +1333,11 @@ async function renderWeb(){
       const col=resOculta(r)?null:resPasada(r,lim)?['r-pas','Pasada']:r.estado==='pendiente'?['r-pend','Pendiente']:['r-conf','Confirmada'];
       return `<tr class="w-${r.estado}${col?' wres '+col[0]:''}">
         <td class="wh">${esc(hora)}${col?`<br><span class="wtag">${col[1]}</span>`:''}</td>
-        <td class="wn"><b>${esc(r.nombre)}</b>${r.comentario?`<small>${esc(r.comentario)}</small>`:''}</td>
+        <td class="wn"><b>${esc(r.nombre)}</b>${r.comentario?`<small>${esc(r.comentario)}</small>`:''}${r.nota?`<small>📝 ${esc(r.nota)}</small>`:''}</td>
         <td class="wp">${r.personas} p.</td>
         <td class="wt"><a href="tel:${esc(r.telefono)}">${esc(r.telefono)}</a>${r.email?`<small>${esc(r.email)}</small>`:''}</td>
         <td><select data-w-res="${r.id}" aria-label="Estado de la reserva">${optEst(W_EST_RES,r.estado)}</select></td>
-        <td class="wa"><a class="btn" href="${esc(waLink(r.telefono,txt))}" target="_blank" rel="noopener" title="Abre WhatsApp con el mensaje de confirmación">WhatsApp</a></td>
+        <td class="wa"><div class="wa2"><button class="btn" type="button" data-w-editar="${r.id}" title="Cambiar fecha, hora, personas o datos">Editar</button><a class="btn" href="${esc(waLink(r.telefono,txt))}" target="_blank" rel="noopener" title="Abre WhatsApp con el mensaje de confirmación">WhatsApp</a></div></td>
       </tr>`;}).join('');
   }).join('');
   const filasCon=con.map(c=>`<div class="wcon w-${c.estado}">
@@ -1346,9 +1359,9 @@ async function renderWeb(){
   cont.innerHTML=`<div class="wweb">
     <div class="panel">
       <div class="wcab"><h2>Reservas</h2>
-        <div class="wseg"><button class="btn${webVer==='proximas'?' primary':''}" data-w-ver="proximas">Próximas</button><button class="btn${webVer==='anteriores'?' primary':''}" data-w-ver="anteriores">Anteriores</button><button class="btn" data-w-recargar>Actualizar</button><button class="btn${webOcultas?' primary':''}" data-w-ocultas title="Las reservas canceladas y rechazadas quedan ocultas">${webOcultas?'Esconder ocultas':`Mostrar ocultas (${ocultas})`}</button></div></div>
-      <div class="sub">${subRes}${ocultas?` ${webOcultas?`Se están mostrando ${ocultas} cancelada${ocultas===1?'':'s'} o rechazada${ocultas===1?'':'s'}.`:`${ocultas} cancelada${ocultas===1?'':'s'} o rechazada${ocultas===1?'':'s'} oculta${ocultas===1?'':'s'}.`}`:''}</div>
-      ${ver.length?`<div class="wley"><span class="c"><i></i>Confirmada</span><span class="p"><i></i>Pendiente de confirmar</span><span class="x"><i></i>Ya pasó</span></div><div class="wscroll"><table class="wtabla"><tbody>${filasRes}</tbody></table></div>`:`<div class="vacio">${ocultas?'Solo hay reservas canceladas o rechazadas, que están ocultas.':'No hay reservas.'}</div>`}
+        <div class="wseg"><button class="btn${webVer==='proximas'?' primary':''}" data-w-ver="proximas">Próximas</button><button class="btn${webVer==='anteriores'?' primary':''}" data-w-ver="anteriores">Anteriores</button><button class="btn" data-w-recargar>Actualizar</button><button class="btn${webOcultas?' primary':''}" data-w-ocultas title="Quedan ocultas las canceladas, las rechazadas y las de hoy cuyo turno ya cerró (mediodía 15:30, noche 23:00)">${webOcultas?'Esconder ocultas':`Mostrar ocultas (${ocultas})`}</button></div></div>
+      <div class="sub">${subRes}${ocultas?` ${webOcultas?`Se están mostrando ${ocultas} oculta${ocultas===1?'':'s'}`:`${ocultas} oculta${ocultas===1?'':'s'}`}${cerradas?` (${ocultas-cerradas?`${ocultas-cerradas} cancelada${ocultas-cerradas===1?'':'s'} o rechazada${ocultas-cerradas===1?'':'s'} y `:''}${cerradas} de turno${cerradas===1?'':'s'} ya cerrado${cerradas===1?'':'s'})`:' (canceladas o rechazadas)'}.`:''}</div>
+      ${ver.length?`<div class="wley"><span class="c"><i></i>Confirmada</span><span class="p"><i></i>Pendiente de confirmar</span><span class="x"><i></i>Ya pasó</span></div><div class="wscroll"><table class="wtabla"><tbody>${filasRes}</tbody></table></div>`:`<div class="vacio">${ocultas?'No quedan reservas por delante: las que hay están ocultas (tocá «Mostrar ocultas»).':'No hay reservas.'}</div>`}
     </div>
     ${panelCalendario(cal,hoy)}
     <div class="panel"><h2>Agenda</h2><div class="sub">Lo publicado aparece en la sección Eventos de la web (solo fechas de hoy en adelante).</div>
@@ -2281,6 +2294,42 @@ async function webAviso(acc){
   if(acc==='apagar'&&!confirm('¿Apagar los avisos de reservas?')) return;
   webCambiar('web_avisos',1,{ntfy_tema:acc==='apagar'?null:temaNuevo(),actualizado:new Date().toISOString()},acc==='apagar'?'Avisos apagados':'Avisos activados: seguí los pasos');
 }
+// Editar una reserva (fecha, hora, personas, nombre, teléfono, email, comentario y nota interna).
+function editarReserva(id){
+  const r=webResPorId.get(id); if(!r) return;
+  const v=x=>esc(x==null?'':x);
+  const ov=abrirModal(`<h3>Editar reserva</h3>
+    <p>Creada el ${esc(new Date(r.creada).toLocaleString('es-ES',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}))} · ${esc(W_EST_RES[r.estado]||r.estado)}. Si cambiás día u hora, mandale de nuevo el WhatsApp de confirmación.</p>
+    <form class="wedit" id="weForm">
+      <div><label for="weF">Día</label><input type="date" id="weF" value="${v(r.fecha)}" required></div>
+      <div><label for="weH">Hora</label><input type="time" id="weH" value="${v(String(r.hora).slice(0,5))}" required></div>
+      <div><label for="weP">Personas</label><input type="number" id="weP" min="1" max="30" value="${v(r.personas)}" required></div>
+      <div><label for="weT">Teléfono</label><input type="tel" id="weT" value="${v(r.telefono)}" required></div>
+      <div class="full"><label for="weN">Nombre</label><input type="text" id="weN" value="${v(r.nombre)}" maxlength="80" required></div>
+      <div class="full"><label for="weE">Email</label><input type="email" id="weE" value="${v(r.email)}" maxlength="120"></div>
+      <div class="full"><label for="weC">Comentario del cliente</label><textarea id="weC" rows="2" maxlength="500">${v(r.comentario)}</textarea></div>
+      <div class="full"><label for="weNo">Nota interna (no la ve el cliente)</label><textarea id="weNo" rows="2" maxlength="500">${v(r.nota)}</textarea></div>
+    </form>
+    <div class="msg bad" id="weMsg"></div>
+    <div class="row"><button class="btn" id="weCancel">Cancelar</button><button class="btn primary" id="weOk">Guardar</button></div>`);
+  const q=s=>ov.querySelector(s);
+  q('#weCancel').onclick=cerrarModal;
+  const guardar=async()=>{
+    const patch={fecha:q('#weF').value,hora:q('#weH').value,personas:Math.round(+q('#weP').value),nombre:q('#weN').value.trim(),telefono:q('#weT').value.trim(),
+      email:q('#weE').value.trim()||null,comentario:q('#weC').value.trim()||null,nota:q('#weNo').value.trim()||null,actualizada:new Date().toISOString()};
+    const m=q('#weMsg');
+    if(!patch.fecha||!patch.hora){ m.textContent='Falta el día o la hora.'; return; }
+    if(!(patch.personas>=1&&patch.personas<=30)){ m.textContent='Personas: de 1 a 30.'; return; }
+    if(patch.nombre.length<2){ m.textContent='Falta el nombre.'; return; }
+    if(patch.telefono.length<6||patch.telefono.length>30){ m.textContent='El teléfono tiene que tener entre 6 y 30 caracteres.'; return; }
+    q('#weOk').disabled=true; m.textContent='';
+    const {error}=await sbc.from('reservas').update(patch).eq('id',id);
+    if(error){ q('#weOk').disabled=false; m.textContent='No se pudo guardar: '+errMsg(error); return; }
+    cerrarModal(); toast('Reserva actualizada'); renderWeb();
+  };
+  q('#weOk').onclick=guardar;
+  q('#weForm').addEventListener('submit',e=>{ e.preventDefault(); guardar(); });
+}
 async function webCambiar(tabla,id,patch,msg){
   const {error}=await sbc.from(tabla).update(patch).eq('id',id);
   if(error){ toast('No se pudo guardar: '+errMsg(error)); renderWeb(); return; }
@@ -2303,6 +2352,7 @@ $('reportes').addEventListener('click',async e=>{
   const v=e.target.closest('[data-w-ver]'); if(v){ webVer=v.dataset.wVer; renderWeb(); return; }
   if(e.target.closest('[data-w-recargar]')){ renderWeb(); return; }
   if(e.target.closest('[data-w-ocultas]')){ webOcultas=!webOcultas; renderWeb(); return; }
+  const ed=e.target.closest('[data-w-editar]'); if(ed){ editarReserva(+ed.dataset.wEditar); return; }
   if(e.target.closest('[data-w-avtog]')){
     webAvAbierto=!webAvAbierto; try{ localStorage.setItem('web-avisos-abierto',webAvAbierto?'1':'0'); }catch(_){}
     const pa=document.querySelector('#reportes .panel.wav'); if(pa&&webAvDatos){ pa.outerHTML=panelAvisos(webAvDatos); estadoRecordatorios(); } else renderWeb();
