@@ -138,7 +138,7 @@ table.sheet{border-collapse:separate;border-spacing:0;table-layout:fixed;width:1
 body.redimensionando,body.redimensionando *{cursor:col-resize!important;user-select:none!important;-webkit-user-select:none!important}
 .linkbtn{background:none;border:0;padding:0;color:var(--accent);font-weight:600;text-decoration:underline;text-underline-offset:3px;font-size:inherit}
 .sheet thead th.c{text-align:center}
-.sheet .c-date{position:sticky;left:0;z-index:2;border-right:1px solid var(--line-2)}
+.sheet .c-date{position:sticky;left:18px;z-index:2;border-right:1px solid var(--line-2)}
 .sheet thead th.c-date{z-index:6}
 .sheet tbody tr:hover td{background:var(--row-hover)}
 .sheet td input[type=text],.sheet td textarea{display:block;width:100%;border:0;background:transparent;padding:7px 6px;border-radius:0;min-height:34px;text-overflow:ellipsis}
@@ -178,10 +178,16 @@ body.redimensionando,body.redimensionando *{cursor:col-resize!important;user-sel
 .sheet td.c-act button{background:none;border:0;color:var(--muted);padding:3px 4px;border-radius:5px;font-size:13px;line-height:1}
 .sheet td.c-act button:hover{background:var(--surface-2);color:var(--ink)}
 .sheet td.c-act button.del:hover{color:var(--danger)}
-.sheet td.c-act .mv{display:inline-flex;flex-direction:column;vertical-align:middle;margin-right:2px}
-.sheet td.c-act .mv button{font-size:10px;padding:1px 4px}
-.sheet td.c-act .mv button:disabled{opacity:.18;cursor:default;background:none}
-.sheet td.c-act .mv.vacio{visibility:hidden}
+.sheet .c-drag{position:sticky;left:0;z-index:2;padding:0;text-align:center;border-right:0}
+.sheet thead th.c-drag{z-index:6;padding:0}
+.sheet tfoot td.c-drag{z-index:5;padding:0}
+.sheet td.c-drag .asa{display:block;padding:9px 0;color:var(--muted);opacity:.7;cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none;font-size:15px;font-weight:700;line-height:1}
+.sheet tr:hover td.c-drag .asa{opacity:1}
+.sheet td.c-drag .asa:hover{color:var(--ink)}
+@media (hover:none){ .sheet td.c-drag .asa{opacity:.8} }
+body.arrastrando,body.arrastrando *{cursor:grabbing!important;user-select:none!important;-webkit-user-select:none!important}
+.sheet tr.agarrada td{background:var(--accent-soft)!important}
+.sheet tr.agarrada td.c-drag .asa{color:var(--accent);opacity:1}
 .sheet tr.nuevo td{background:var(--paper)}
 .sheet tr.nuevo input::placeholder,.sheet tr.nuevo textarea::placeholder{color:var(--muted);font-style:italic}
 .sheet tr.err td{box-shadow:inset 0 -2px 0 var(--danger)}
@@ -630,8 +636,8 @@ button.wcal-d{cursor:pointer} button.wcal-d:hover{filter:brightness(1.18)}
   .who{display:none}
   .cards{grid-template-columns:repeat(2,minmax(0,1fr))}
   .card .v{font-size:28px}
-  .sheet tbody td.c-date{position:relative;left:auto}
-  .sheet thead th.c-date,.sheet tfoot td.c-date{left:auto}
+  .sheet tbody td.c-date,.sheet tbody td.c-drag{position:relative;left:auto}
+  .sheet thead th.c-date,.sheet tfoot td.c-date,.sheet thead th.c-drag,.sheet tfoot td.c-drag{left:auto}
   .sheet tr.mes td .ms,.sheet tfoot td .fb{position:static}
 }
 </style>
@@ -752,7 +758,7 @@ button.wcal-d{cursor:pointer} button.wcal-d:hover{filter:brightness(1.18)}
       <ul>
         <li>Los cambios se guardan solos al salir de cada celda, y la fila se acomoda sola por fecha. La última fila en blanco es para cargar un movimiento nuevo.</li>
         <li>Fecha: día/mes/año. Se puede escribir corto (23/7, 2307 o solo 23: el mes y el año que falten se toman de la fila) o elegir con el ícono del calendario.</li>
-        <li>Con las flechitas ▲▼ de la derecha cambiás el orden de los renglones de un mismo día.</li>
+        <li>Con los puntitos <b>⋮</b> de la izquierda arrastrás un renglón para cambiarle el orden dentro de su día.</li>
         <li>Al tildar Pagado, Estado pasa solo a "Terminado" (verde); al destildarlo, a "Pendiente" (amarillo). Igual podés escribir otro estado a mano.</li>
         <li>Tab pasa a la celda de al lado (en Pagado y Clara, la barra espaciadora tilda). Enter baja a la fila de abajo.</li>
         <li>Tipo, Desde, Hacia y Estado recuerdan lo que ya cargaste en esa misma columna: flechas para elegir, Enter o Tab para aceptar.</li>
@@ -784,7 +790,7 @@ button.wcal-d{cursor:pointer} button.wcal-d:hover{filter:brightness(1.18)}
 const SUPABASE_URL='https://cgkpklimplpedgxbgzvu.supabase.co';
 const SUPABASE_KEY='sb_publishable_yG1hrdoynoxBBYh9LX7QpA_we_bb_qC';
 
-const VERSION='3.42';
+const VERSION='3.43';
 
 /* Solapas. Para sumar otra sociedad con la misma planilla, agregá una línea
    con otro "empresa". Las solapas de otro tipo se agregan más adelante. */
@@ -2637,8 +2643,8 @@ const visibles=()=>ordenar(rows.filter(r=>enPeriodo(r)&&pasaFiltro(r)));
 
 /* ---------- tabla ---------- */
 function renderCabecera(){
-  $('cols').innerHTML=COLS.map(c=>`<col id="col-${c.k}">`).join('')+'<col id="col-acc">';
-  $('headrow').innerHTML=COLS.map(c=>`<th scope="col" id="th-${c.k}" class="${c.type==='date'?'c-date':''} ${c.type==='money'?'r':''} ${c.type==='check'?'c':''}">${esc(c.t)}<span class="rz" data-rz="${c.k}" title="Arrastrá para cambiar el ancho. Doble clic: ancho automático."></span></th>`).join('')+'<th scope="col"></th>';
+  $('cols').innerHTML='<col id="col-drag">'+COLS.map(c=>`<col id="col-${c.k}">`).join('')+'<col id="col-acc">';
+  $('headrow').innerHTML='<th scope="col" class="c-drag" aria-label="Mover"></th>'+COLS.map(c=>`<th scope="col" id="th-${c.k}" class="${c.type==='date'?'c-date':''} ${c.type==='money'?'r':''} ${c.type==='check'?'c':''}">${esc(c.t)}<span class="rz" data-rz="${c.k}" title="Arrastrá para cambiar el ancho. Doble clic: ancho automático."></span></th>`).join('')+'<th scope="col"></th>';
 }
 
 /* ---------- anchos de columna según el contenido ----------
@@ -2648,7 +2654,7 @@ function renderCabecera(){
    barra para moverse a los costados salvo en pantallas chicas. */
 const LARGAS=['detalle','informacion','comentarios'];
 const PISO={detalle:150,informacion:110,comentarios:120};
-const ANCHO_ACC=66, esFija=c=>c.type==='date'||c.type==='check';
+const ANCHO_ACC=50, ANCHO_DRAG=18, esFija=c=>c.type==='date'||c.type==='check';
 let anchoPedido={};
 const medirCtx=document.createElement('canvas').getContext('2d'), medirCache=new Map();
 function medir(txt,fuente){
@@ -2685,7 +2691,7 @@ function ajustarAnchos(soloCrecer){
     pide[c.k]=soloCrecer&&anchoPedido[c.k]?Math.max(w,anchoPedido[c.k]):w;
   }
   anchoPedido=pide;
-  const w={...pide}; const suma=()=>COLS.reduce((t,c)=>t+w[c.k],0)+ANCHO_ACC;
+  const w={...pide}; const suma=()=>COLS.reduce((t,c)=>t+w[c.k],0)+ANCHO_ACC+ANCHO_DRAG;
   let total=suma();
   if(total>disp){
     // no entra: se angostan las de texto largo (hasta su piso) y su texto pasa a varios renglones
@@ -2708,7 +2714,8 @@ function ajustarAnchos(soloCrecer){
   ajustarAltos();
 }
 function aplicarAnchos(){
-  const disp=$('sheetwrap').clientWidth, total=COLS.reduce((t,c)=>t+anchoActual[c.k],0)+ANCHO_ACC;
+  const disp=$('sheetwrap').clientWidth, total=COLS.reduce((t,c)=>t+anchoActual[c.k],0)+ANCHO_ACC+ANCHO_DRAG;
+  $('col-drag').style.width=ANCHO_DRAG+'px';
   for(const c of COLS) $('col-'+c.k).style.width=anchoActual[c.k]+'px';
   $('col-acc').style.width=(ANCHO_ACC+Math.max(0,disp-total))+'px';
   $('sheet').style.width=Math.max(total,disp)+'px';
@@ -2774,23 +2781,24 @@ function celda(c,r){
   const cls=c.k==='estado'?claseEstado(v):'';
   return `<td><input type="text" autocomplete="off" data-k="${c.k}"${lista} class="${cls}" value="${esc(v)}" title="${esc(v)}" aria-label="${esc(c.t)}"></td>`;
 }
-const acciones=()=>(hayOrden?`<span class="mv"><button data-act="up" title="Subir dentro del día" aria-label="Subir dentro del día">▲</button><button data-act="down" title="Bajar dentro del día" aria-label="Bajar dentro del día">▼</button></span>`:'')+`<button data-act="dup" title="Duplicar fila" aria-label="Duplicar fila">⧉</button><button class="del" data-act="del" title="Borrar fila" aria-label="Borrar fila">✕</button>`;
+const acciones=()=>`<button data-act="dup" title="Duplicar fila" aria-label="Duplicar fila">⧉</button><button class="del" data-act="del" title="Borrar fila" aria-label="Borrar fila">✕</button>`;
+const asaTd=r=>`<td class="c-drag">${r.id&&hayOrden?'<span class="asa" title="Arrastrá para mover el renglón dentro del día" aria-label="Mover renglón">⋮</span>':''}</td>`;
 function crearTr(r){
   const tr=document.createElement('tr');
   if(r.id) tr.dataset.id=r.id; else tr.className='nuevo';
   if(r.origen){
     // fila automática (ventas de Ágora): se ve pero no se edita ni se borra; se actualiza sola
     tr.className='auto';
-    tr.innerHTML=COLS.map(c=>{ let h=celda(c,r).replace(/<(input|textarea)\b/g,'<$1 disabled'); if(c.k==='detalle') h=h.replace('<td>','<td class="c-det">').replace('</td>','<span class="tag" title="Cargada sola con las ventas de Ágora de ese día">Ágora</span></td>'); return h.replace(/<button[^>]*class="lk"[\s\S]*?<\/button>/,''); }).join('')+'<td class="c-act"></td>';
+    tr.innerHTML=asaTd({})+COLS.map(c=>{ let h=celda(c,r).replace(/<(input|textarea)\b/g,'<$1 disabled'); if(c.k==='detalle') h=h.replace('<td>','<td class="c-det">').replace('</td>','<span class="tag" title="Cargada sola con las ventas de Ágora de ese día">Ágora</span></td>'); return h.replace(/<button[^>]*class="lk"[\s\S]*?<\/button>/,''); }).join('')+'<td class="c-act"></td>';
     trRow.set(tr,r); return tr;
   }
   if(r.revisar&&r.id){
     // factura leída de Drive, pendiente de que alguien la mire: se edita como cualquier fila y se aprueba con el botón
     tr.className='rev';
-    tr.innerHTML=COLS.map(c=>{ let h=celda(c,r); if(c.k==='detalle') h=h.replace('<td>','<td class="c-det">').replace('</td>','<button type="button" class="tag" data-act="ok" tabindex="-1" title="Leída de la factura en Drive. Comparala con el original (link en Información), corregí lo que haga falta y tocá acá para aprobarla.">Aprobar ✓</button></td>'); return h; }).join('')+`<td class="c-act">${acciones()}</td>`;
+    tr.innerHTML=asaTd(r)+COLS.map(c=>{ let h=celda(c,r); if(c.k==='detalle') h=h.replace('<td>','<td class="c-det">').replace('</td>','<button type="button" class="tag" data-act="ok" tabindex="-1" title="Leída de la factura en Drive. Comparala con el original (link en Información), corregí lo que haga falta y tocá acá para aprobarla.">Aprobar ✓</button></td>'); return h; }).join('')+`<td class="c-act">${acciones()}</td>`;
     trRow.set(tr,r); return tr;
   }
-  tr.innerHTML=COLS.map(c=>celda(c,r)).join('')+`<td class="c-act">${r.id?acciones():''}</td>`;
+  tr.innerHTML=asaTd(r)+COLS.map(c=>celda(c,r)).join('')+`<td class="c-act">${r.id?acciones():''}</td>`;
   trRow.set(tr,r);
   return tr;
 }
@@ -2810,41 +2818,64 @@ function renderTabla(){
   for(const r of vis){
     if(month<0){
       const m=+r.fecha.slice(5,7)-1;
-      if(m!==mesAct){ mesAct=m; const s=document.createElement('tr'); s.className='mes'; s.innerHTML=`<td colspan="${COLS.length+1}"><span class="mn">${MESES[m]}</span><span class="ms" id="sub-${m}"></span></td>`; frag.appendChild(s); }
+      if(m!==mesAct){ mesAct=m; const s=document.createElement('tr'); s.className='mes'; s.innerHTML=`<td colspan="${COLS.length+2}"><span class="mn">${MESES[m]}</span><span class="ms" id="sub-${m}"></span></td>`; frag.appendChild(s); }
     }
     frag.appendChild(crearTr(r));
   }
   if(!vis.length&&(q||filtro!=='todos')){
-    const s=document.createElement('tr'); s.innerHTML=`<td colspan="${COLS.length+1}" class="empty">Nada coincide con la búsqueda o el filtro en este período.</td>`; frag.appendChild(s);
+    const s=document.createElement('tr'); s.innerHTML=`<td colspan="${COLS.length+2}" class="empty">Nada coincide con la búsqueda o el filtro en este período.</td>`; frag.appendChild(s);
   }
   frag.appendChild(crearTr(borrador()));
   tb.appendChild(frag);
-  marcarFlechas();
   ajustarAnchos(false);
 }
-// ▲/▼ solo donde hay otro renglón del mismo día arriba/abajo
-function marcarFlechas(){
-  const trs=[...$('tbody').children].filter(t=>{ const r=trRow.get(t); return r&&r.id; });
-  trs.forEach((t,i)=>{ const f=trRow.get(t).fecha, a=trs[i-1], b=trs[i+1];
-    const up=!!(a&&trRow.get(a).fecha===f), dn=!!(b&&trRow.get(b).fecha===f);
-    const mv=t.querySelector('.mv'); if(!mv) return;
-    mv.classList.toggle('vacio',!up&&!dn); mv.children[0].disabled=!up; mv.children[1].disabled=!dn; });
-}
-async function moverFila(tr,dir){
-  const r=trRow.get(tr);
-  let n=dir<0?tr.previousElementSibling:tr.nextElementSibling;
-  const o=n&&trRow.get(n); if(!o||!o.id||o.fecha!==r.fecha) return;
-  await (tr._q||Promise.resolve());
-  const dia=ordenar(rows.filter(x=>x.fecha===r.fecha&&x.id)), antes=new Map(dia.map(x=>[x,x.orden]));
-  dia.splice(dia.indexOf(r),1); dia.splice(dia.indexOf(o)+(dir>0?1:0),0,r);
-  dia.forEach((x,i)=>{ x.orden=i+1; });
-  if(dir<0) n.before(tr); else n.after(tr);
-  marcarFlechas();
-  const btn=tr.querySelector(`[data-act="${dir<0?'up':'down'}"]`); if(btn&&!btn.disabled) btn.focus();
-  setSync('guardando');
-  try{ await db.ordenar(dia.map(x=>x.id)); setSync('ok'); }
-  catch(e){ antes.forEach((v,x)=>{ x.orden=v; }); setSync('error'); toast('No se pudo cambiar el orden: '+errMsg(e)); renderTabla(); }
-}
+/* arrastrar el renglón por los ⋮ de la izquierda: se mueve solo entre los del mismo día */
+(function(){
+  let tr=null, r=null, pid=null, orig=null;
+  const delDia=()=>[...$('tbody').children].filter(t=>{ const x=trRow.get(t); return x&&x.id&&x.fecha===r.fecha; });
+  $('tbody').addEventListener('pointerdown',e=>{
+    const a=e.target.closest('.asa'); if(!a||e.button>0) return;
+    const t=a.closest('tr'), x=trRow.get(t); if(!x||!x.id) return;
+    e.preventDefault(); acCerrar(); if(document.activeElement&&document.activeElement.blur) document.activeElement.blur();
+    tr=t; r=x; pid=e.pointerId; orig=delDia();
+    try{ a.setPointerCapture(pid); }catch(_){}
+    tr.classList.add('agarrada'); document.body.classList.add('arrastrando');
+  });
+  const ubicar=y=>{
+    const fil=delDia(), yo=fil.indexOf(tr);
+    // el lugar nuevo: antes del primer renglón del día cuya mitad queda debajo del dedo
+    let dest=null;
+    for(const o of fil){ if(o===tr) continue; const b=o.getBoundingClientRect(); if(y<b.top+b.height/2){ dest=o; break; } }
+    // se mueven los otros renglones y no el agarrado, así no se pierde el «agarre» del dedo o el mouse
+    const k=dest?fil.indexOf(dest):fil.length;
+    if(k<yo){ let ref=tr; for(const n of fil.slice(k,yo)){ ref.after(n); ref=n; } }
+    else if(k>yo+1){ for(const n of fil.slice(yo+1,k)) tr.before(n); }
+  };
+  window.addEventListener('pointermove',e=>{
+    if(!tr||e.pointerId!==pid) return;
+    const y=e.clientY; ubicar(y);
+    const w=$('sheetwrap'), bw=w.getBoundingClientRect();
+    if(y<bw.top+30) w.scrollTop-=12; else if(y>bw.bottom-30) w.scrollTop+=12;
+  });
+  const soltar=async e=>{
+    if(!tr||(e&&e.pointerId!==pid)) return;
+    if(e.type==='pointerup') ubicar(e.clientY);
+    const t=tr, x=r, antes=orig, ahora=delDia(); tr=null;
+    t.classList.remove('agarrada'); document.body.classList.remove('arrastrando');
+    if(ahora.length===antes.length&&ahora.every((o,i)=>o===antes[i])) return;
+    // los visibles toman su lugar nuevo; los que esconde un filtro quedan donde estaban
+    const dia=ordenar(rows.filter(o=>o.fecha===x.fecha&&o.id)), cola=ahora.map(o=>trRow.get(o)), vis=new Set(cola);
+    const nuevo=dia.map(o=>vis.has(o)?cola.shift():o);
+    const prev=new Map(dia.map(o=>[o,o.orden]));
+    nuevo.forEach((o,i)=>{ o.orden=i+1; });
+    destello(t);
+    setSync('guardando');
+    try{ await (t._q||Promise.resolve()); await db.ordenar(nuevo.map(o=>o.id)); setSync('ok'); }
+    catch(err){ prev.forEach((v,o)=>{ o.orden=v; }); setSync('error'); toast('No se pudo cambiar el orden: '+errMsg(err)); renderTabla(); }
+  };
+  window.addEventListener('pointerup',soltar);
+  window.addEventListener('pointercancel',soltar);
+})();
 
 /* ---------- totales ---------- */
 function recalc(){
@@ -2880,7 +2911,7 @@ function recalc(){
   }
   const vis=rows.filter(r=>enPeriodo(r)&&pasaFiltro(r));
   const vi=sum(vis,'ingreso'), vo=sum(vis,'egreso'), vb=vi-vo;
-  $('footrow').innerHTML=`<td class="c-date">Totales</td><td class="r in">${fmt(vi)}</td><td class="r out">${fmt(vo)}</td><td colspan="${COLS.length-2}"><span class="fb">Balance ${vb<0?'−':''}${eur(Math.abs(vb))} · ${vis.length} ${vis.length===1?'fila':'filas'}${(q||filtro!=='todos')?' (filtradas)':''}</span></td>`;
+  $('footrow').innerHTML=`<td class="c-drag"></td><td class="c-date">Totales</td><td class="r in">${fmt(vi)}</td><td class="r out">${fmt(vo)}</td><td colspan="${COLS.length-2}"><span class="fb">Balance ${vb<0?'−':''}${eur(Math.abs(vb))} · ${vis.length} ${vis.length===1?'fila':'filas'}${(q||filtro!=='todos')?' (filtradas)':''}</span></td>`;
 
   if(month<0) for(let m=0;m<12;m++){
     const el=$('sub-'+m); if(!el) continue;
@@ -2913,6 +2944,7 @@ function guardar(tr,patch,redibujar){
       r.id=saved.id; rows.push(r); alta=true;
       tr.dataset.id=r.id; tr.classList.remove('nuevo');
       tr.querySelector('.c-act').innerHTML=acciones();
+      tr.querySelector('.c-drag').outerHTML=asaTd(r);
       const det=tr.querySelector('[data-k=detalle]'); if(det) det.removeAttribute('placeholder');
     }else if(r._pend){
       const p=r._pend; r._pend=null;
@@ -2928,7 +2960,6 @@ function guardar(tr,patch,redibujar){
       const nt=crearTr(borrador()); $('tbody').appendChild(nt);
       if(tr._enterK){ const i=nt.querySelector(`[data-k="${tr._enterK}"]`); tr._enterK=null; if(i) i.focus(); }
       if(tr._reordenar&&!tr.contains(document.activeElement)) colocar(tr,document.activeElement);
-      marcarFlechas();
     }
   }).catch(e=>{ tr.classList.add('err'); setSync('error'); toast('No se pudo guardar: '+errMsg(e)); });
 }
@@ -3124,7 +3155,6 @@ $('tbody').addEventListener('click',async e=>{
   const tr=b.closest('tr'), r=trRow.get(tr); if(!r) return;
   if(b.dataset.act==='link'){ editarLink(tr); return; }
   if(!r.id) return;
-  if(b.dataset.act==='up'||b.dataset.act==='down'){ moverFila(tr,b.dataset.act==='up'?-1:1); return; }
   if(b.dataset.act==='ok'){
     r.revisar=false; guardar(tr,{revisar:false},false);
     const nueva=crearTr(r); nueva._q=tr._q; tr.replaceWith(nueva); ajustarAltos(nueva); recalc();
