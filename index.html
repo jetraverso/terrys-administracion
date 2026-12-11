@@ -178,6 +178,10 @@ body.redimensionando,body.redimensionando *{cursor:col-resize!important;user-sel
 .sheet td.c-act button{background:none;border:0;color:var(--muted);padding:3px 4px;border-radius:5px;font-size:13px;line-height:1}
 .sheet td.c-act button:hover{background:var(--surface-2);color:var(--ink)}
 .sheet td.c-act button.del:hover{color:var(--danger)}
+.sheet td.c-act .mv{display:inline-flex;flex-direction:column;vertical-align:middle;margin-right:2px}
+.sheet td.c-act .mv button{font-size:10px;padding:1px 4px}
+.sheet td.c-act .mv button:disabled{opacity:.18;cursor:default;background:none}
+.sheet td.c-act .mv.vacio{visibility:hidden}
 .sheet tr.nuevo td{background:var(--paper)}
 .sheet tr.nuevo input::placeholder,.sheet tr.nuevo textarea::placeholder{color:var(--muted);font-style:italic}
 .sheet tr.err td{box-shadow:inset 0 -2px 0 var(--danger)}
@@ -748,6 +752,7 @@ button.wcal-d{cursor:pointer} button.wcal-d:hover{filter:brightness(1.18)}
       <ul>
         <li>Los cambios se guardan solos al salir de cada celda, y la fila se acomoda sola por fecha. La última fila en blanco es para cargar un movimiento nuevo.</li>
         <li>Fecha: día/mes/año. Se puede escribir corto (23/7, 2307 o solo 23: el mes y el año que falten se toman de la fila) o elegir con el ícono del calendario.</li>
+        <li>Con las flechitas ▲▼ de la derecha cambiás el orden de los renglones de un mismo día.</li>
         <li>Al tildar Pagado, Estado pasa solo a "Terminado" (verde); al destildarlo, a "Pendiente" (amarillo). Igual podés escribir otro estado a mano.</li>
         <li>Tab pasa a la celda de al lado (en Pagado y Clara, la barra espaciadora tilda). Enter baja a la fila de abajo.</li>
         <li>Tipo, Desde, Hacia y Estado recuerdan lo que ya cargaste en esa misma columna: flechas para elegir, Enter o Tab para aceptar.</li>
@@ -779,7 +784,7 @@ button.wcal-d{cursor:pointer} button.wcal-d:hover{filter:brightness(1.18)}
 const SUPABASE_URL='https://cgkpklimplpedgxbgzvu.supabase.co';
 const SUPABASE_KEY='sb_publishable_yG1hrdoynoxBBYh9LX7QpA_we_bb_qC';
 
-const VERSION='3.41';
+const VERSION='3.42';
 
 /* Solapas. Para sumar otra sociedad con la misma planilla, agregá una línea
    con otro "empresa". Las solapas de otro tipo se agregan más adelante. */
@@ -902,14 +907,18 @@ const aDb=o=>('factura' in o)?{...o,factura:o.factura?'Sí':''}:o;
 const ICONO_LINK='<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M6.7 9.3a2.6 2.6 0 0 0 3.7 0l2.2-2.2a2.6 2.6 0 0 0-3.7-3.7l-.8.8"/><path d="M9.3 6.7a2.6 2.6 0 0 0-3.7 0L3.4 8.9a2.6 2.6 0 0 0 3.7 3.7l.8-.8"/></svg>';
 
 /* ---------- base de datos ---------- */
+// orden a mano dentro del día (parte 37); si la columna todavía no existe, se sigue sin flechas
+let hayOrden=true;
+const cmpMov=(a,b)=>a.fecha.localeCompare(b.fecha)||((a.orden==null)-(b.orden==null))||((a.orden||0)-(b.orden||0))||a.id-b.id;
 const limpio=r=>{const o={empresa:tab.empresa}; for(const k of FIELDS) o[k]=r[k]; return aDb(o);};
 const db=SB?{
   async list(empresa,y){
     const out=[]; const paso=1000;
     for(let desde=0;;desde+=paso){
-      const {data,error}=await sbc.from('movimientos').select('id,origen,archivo,revisar,'+FIELDS.join(','))
+      const {data,error}=await sbc.from('movimientos').select('id,origen,archivo,revisar,'+(hayOrden?'orden,':'')+FIELDS.join(','))
         .eq('empresa',empresa).gte('fecha',`${y}-01-01`).lte('fecha',`${y}-12-31`)
         .order('fecha').order('id').range(desde,desde+paso-1);
+      if(error&&hayOrden&&/orden/.test(error.message||'')){ hayOrden=false; return this.list(empresa,y); }
       if(error) throw error;
       out.push(...data);
       if(data.length<paso) break;
@@ -952,6 +961,7 @@ const db=SB?{
     for(let i=0;i<list.length;i+=500){ const {error}=await sbc.from('movimientos').insert(list.slice(i,i+500).map(limpio)); if(error) throw error; }
   },
   async update(id,patch){ const {error}=await sbc.from('movimientos').update(aDb(patch)).eq('id',id); if(error) throw error; },
+  async ordenar(ids){ const {error}=await sbc.rpc('mov_ordenar',{p_ids:ids}); if(error) throw error; },
   async remove(id){ const {error}=await sbc.from('movimientos').delete().eq('id',id); if(error) throw error; },
 }:(()=>{
   const key=e=>'terrys_admin_demo_'+e;
@@ -959,7 +969,7 @@ const db=SB?{
   const grabar=(e,l)=>{ try{ localStorage.setItem(key(e),JSON.stringify(l)); }catch(_){ throw new Error('Este navegador no deja guardar datos locales'); } };
   let sec=0; const nuevoId=()=>Date.now()*100+(sec++%100);
   return {
-    async list(e,y){ return leer(e).filter(r=>r.fecha.startsWith(y+'-')).sort((a,b)=>a.fecha.localeCompare(b.fecha)||a.id-b.id); },
+    async list(e,y){ return leer(e).filter(r=>r.fecha.startsWith(y+'-')).sort(cmpMov); },
     async listAll(){ return TABS.flatMap(t=>leer(t.empresa).map(r=>({...r,empresa:t.empresa}))).sort((a,b)=>a.empresa.localeCompare(b.empresa)||a.fecha.localeCompare(b.fecha)||a.id-b.id); },
     async listSug(e){ return leer(e); },
     async pedir(){ throw new Error('En modo demo no hay facturas de Drive'); }, async pedidos(){ return []; },
@@ -968,6 +978,7 @@ const db=SB?{
     async insertMany(list){ const l=leer(tab.empresa); for(const r of list) l.push({id:nuevoId(),...limpio(r)}); grabar(tab.empresa,l); },
     async update(id,patch){ const l=leer(tab.empresa); const o=l.find(x=>x.id===id); if(o) Object.assign(o,aDb(patch)); grabar(tab.empresa,l); },
     async remove(id){ grabar(tab.empresa,leer(tab.empresa).filter(x=>x.id!==id)); },
+    async ordenar(ids){ const l=leer(tab.empresa); ids.forEach((id,i)=>{ const o=l.find(x=>x.id===id); if(o) o.orden=i+1; }); grabar(tab.empresa,l); },
   };
 })();
 const errMsg=e=>(e&&(e.message||e.error_description))||String(e);
@@ -2621,7 +2632,7 @@ function pasaFiltro(r){
   }
   return true;
 }
-const ordenar=l=>l.sort((a,b)=>a.fecha.localeCompare(b.fecha)||a.id-b.id);
+const ordenar=l=>l.sort(cmpMov);
 const visibles=()=>ordenar(rows.filter(r=>enPeriodo(r)&&pasaFiltro(r)));
 
 /* ---------- tabla ---------- */
@@ -2637,7 +2648,7 @@ function renderCabecera(){
    barra para moverse a los costados salvo en pantallas chicas. */
 const LARGAS=['detalle','informacion','comentarios'];
 const PISO={detalle:150,informacion:110,comentarios:120};
-const ANCHO_ACC=50, esFija=c=>c.type==='date'||c.type==='check';
+const ANCHO_ACC=66, esFija=c=>c.type==='date'||c.type==='check';
 let anchoPedido={};
 const medirCtx=document.createElement('canvas').getContext('2d'), medirCache=new Map();
 function medir(txt,fuente){
@@ -2763,7 +2774,7 @@ function celda(c,r){
   const cls=c.k==='estado'?claseEstado(v):'';
   return `<td><input type="text" autocomplete="off" data-k="${c.k}"${lista} class="${cls}" value="${esc(v)}" title="${esc(v)}" aria-label="${esc(c.t)}"></td>`;
 }
-const acciones=()=>`<button data-act="dup" title="Duplicar fila" aria-label="Duplicar fila">⧉</button><button class="del" data-act="del" title="Borrar fila" aria-label="Borrar fila">✕</button>`;
+const acciones=()=>(hayOrden?`<span class="mv"><button data-act="up" title="Subir dentro del día" aria-label="Subir dentro del día">▲</button><button data-act="down" title="Bajar dentro del día" aria-label="Bajar dentro del día">▼</button></span>`:'')+`<button data-act="dup" title="Duplicar fila" aria-label="Duplicar fila">⧉</button><button class="del" data-act="del" title="Borrar fila" aria-label="Borrar fila">✕</button>`;
 function crearTr(r){
   const tr=document.createElement('tr');
   if(r.id) tr.dataset.id=r.id; else tr.className='nuevo';
@@ -2808,7 +2819,31 @@ function renderTabla(){
   }
   frag.appendChild(crearTr(borrador()));
   tb.appendChild(frag);
+  marcarFlechas();
   ajustarAnchos(false);
+}
+// ▲/▼ solo donde hay otro renglón del mismo día arriba/abajo
+function marcarFlechas(){
+  const trs=[...$('tbody').children].filter(t=>{ const r=trRow.get(t); return r&&r.id; });
+  trs.forEach((t,i)=>{ const f=trRow.get(t).fecha, a=trs[i-1], b=trs[i+1];
+    const up=!!(a&&trRow.get(a).fecha===f), dn=!!(b&&trRow.get(b).fecha===f);
+    const mv=t.querySelector('.mv'); if(!mv) return;
+    mv.classList.toggle('vacio',!up&&!dn); mv.children[0].disabled=!up; mv.children[1].disabled=!dn; });
+}
+async function moverFila(tr,dir){
+  const r=trRow.get(tr);
+  let n=dir<0?tr.previousElementSibling:tr.nextElementSibling;
+  const o=n&&trRow.get(n); if(!o||!o.id||o.fecha!==r.fecha) return;
+  await (tr._q||Promise.resolve());
+  const dia=ordenar(rows.filter(x=>x.fecha===r.fecha&&x.id)), antes=new Map(dia.map(x=>[x,x.orden]));
+  dia.splice(dia.indexOf(r),1); dia.splice(dia.indexOf(o)+(dir>0?1:0),0,r);
+  dia.forEach((x,i)=>{ x.orden=i+1; });
+  if(dir<0) n.before(tr); else n.after(tr);
+  marcarFlechas();
+  const btn=tr.querySelector(`[data-act="${dir<0?'up':'down'}"]`); if(btn&&!btn.disabled) btn.focus();
+  setSync('guardando');
+  try{ await db.ordenar(dia.map(x=>x.id)); setSync('ok'); }
+  catch(e){ antes.forEach((v,x)=>{ x.orden=v; }); setSync('error'); toast('No se pudo cambiar el orden: '+errMsg(e)); renderTabla(); }
 }
 
 /* ---------- totales ---------- */
@@ -2867,6 +2902,7 @@ const enBlanco=r=>!r.ingreso&&!r.egreso&&!r.pagado&&!r.clara&&!r.factura&&['deta
 
 function guardar(tr,patch,redibujar){
   const r=trRow.get(tr);
+  if(r.id&&('fecha' in patch)&&r.orden!=null&&hayOrden){ r.orden=null; patch={...patch,orden:null}; }
   if(r.id) r._pend={...(r._pend||{}),...patch};
   else if(enBlanco(r)) return;
   setSync('guardando');
@@ -2892,6 +2928,7 @@ function guardar(tr,patch,redibujar){
       const nt=crearTr(borrador()); $('tbody').appendChild(nt);
       if(tr._enterK){ const i=nt.querySelector(`[data-k="${tr._enterK}"]`); tr._enterK=null; if(i) i.focus(); }
       if(tr._reordenar&&!tr.contains(document.activeElement)) colocar(tr,document.activeElement);
+      marcarFlechas();
     }
   }).catch(e=>{ tr.classList.add('err'); setSync('error'); toast('No se pudo guardar: '+errMsg(e)); });
 }
@@ -3087,6 +3124,7 @@ $('tbody').addEventListener('click',async e=>{
   const tr=b.closest('tr'), r=trRow.get(tr); if(!r) return;
   if(b.dataset.act==='link'){ editarLink(tr); return; }
   if(!r.id) return;
+  if(b.dataset.act==='up'||b.dataset.act==='down'){ moverFila(tr,b.dataset.act==='up'?-1:1); return; }
   if(b.dataset.act==='ok'){
     r.revisar=false; guardar(tr,{revisar:false},false);
     const nueva=crearTr(r); nueva._q=tr._q; tr.replaceWith(nueva); ajustarAltos(nueva); recalc();
@@ -3108,7 +3146,7 @@ $('tbody').addEventListener('click',async e=>{
     setSync('guardando');
     try{
       const li=linkPartes(r.informacion);
-      const copia={...r,pagado:false,clara:false,factura:false,informacion:li.url?(li.txt==='FACTURA'?'':li.txt):r.informacion}; delete copia.id; delete copia._pend;
+      const copia={...r,orden:null,pagado:false,clara:false,factura:false,informacion:li.url?(li.txt==='FACTURA'?'':li.txt):r.informacion}; delete copia.id; delete copia._pend;
       const s=await db.insert(copia); copia.id=s.id; rows.push(copia); setSync('ok');
       renderTabla(); recalc(); toast('Fila duplicada (sin link, factura ni pagado)');
     }catch(err){ setSync('error'); toast('No se pudo duplicar: '+errMsg(err)); }
@@ -3515,7 +3553,7 @@ async function exportarGestora(desde,hasta,opc){
   const mov=[], ven=[];
   for(const y of anios){ mov.push(...(await filasDeAnio(y))); if(opc.ventas) ven.push(...(await filasVentas(y))); }
   const enPer=f=>meses.includes(f.slice(0,7));
-  const filas=mov.filter(r=>enPer(r.fecha)&&!r.origen).sort((a,b)=>a.fecha.localeCompare(b.fecha)||a.id-b.id);
+  const filas=mov.filter(r=>enPer(r.fecha)&&!r.origen).sort(cmpMov);
   const dias=ven.filter(d=>enPer(d.dia)).sort((a,b)=>a.dia.localeCompare(b.dia));
   const wb=new ExcelJS.Workbook(); wb.creator="Terry's Administración";
   const bold=c=>{ c.font={...(c.font||{}),bold:true}; };

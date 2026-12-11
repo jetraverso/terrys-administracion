@@ -5360,3 +5360,73 @@ grant execute on function public.hr_load(jsonb), public.hr_save_config(jsonb), p
 
 notify pgrst, 'reload schema';
 
+
+
+-- =====================================================================
+-- PARTE 37 · Compras: ordenar a mano los renglones de un mismo día
+-- ---------------------------------------------------------------------
+-- movimientos.orden: posición dentro del día (vacío = por orden de carga).
+-- mov_ordenar(ids): recibe los ids de un día en el orden nuevo y los numera
+-- 1, 2, 3… (incluye la fila de ventas de Ágora, que no se edita a mano).
+-- Cambiar solo el orden no deja registro en movimientos_log ni toca
+-- «actualizado».
+-- =====================================================================
+
+alter table public.movimientos add column if not exists orden integer;
+
+create or replace function public.movimientos_auditar()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  quien text := auth.jwt() ->> 'email';
+begin
+  if tg_op = 'UPDATE' then
+    -- solo cambió el orden dentro del día: sin registro
+    if (to_jsonb(old) - 'orden') = (to_jsonb(new) - 'orden') then
+      return new;
+    end if;
+    new.actualizado := now();
+    new.actualizado_por := coalesce(quien, new.actualizado_por);
+    insert into public.movimientos_log (mov_id, accion, quien, antes, despues)
+    values (old.id, 'editar', new.actualizado_por, to_jsonb(old), to_jsonb(new));
+    return new;
+  elsif tg_op = 'DELETE' then
+    insert into public.movimientos_log (mov_id, accion, quien, antes)
+    values (old.id, 'borrar', quien, to_jsonb(old));
+    return old;
+  end if;
+  return new;
+end;
+$$;
+
+create or replace function public.mov_ordenar(p_ids bigint[])
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  n_dias int;
+  n_filas int;
+begin
+  if not public.es_admin() then
+    raise exception 'Sin permiso';
+  end if;
+  select count(distinct (empresa, fecha)), count(*) into n_dias, n_filas
+    from public.movimientos where id = any(p_ids);
+  if n_filas <> coalesce(array_length(p_ids, 1), 0) or n_dias <> 1 then
+    raise exception 'Los renglones tienen que ser todos del mismo día';
+  end if;
+  update public.movimientos m
+     set orden = array_position(p_ids, m.id)
+   where m.id = any(p_ids)
+     and m.orden is distinct from array_position(p_ids, m.id);
+end;
+$$;
+revoke all on function public.mov_ordenar(bigint[]) from public, anon;
+grant execute on function public.mov_ordenar(bigint[]) to authenticated;
+
+notify pgrst, 'reload schema';
