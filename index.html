@@ -231,6 +231,9 @@ body.redimensionando,body.redimensionando *{cursor:col-resize!important;user-sel
 .wley .c i{background:var(--r-ok)}.wley .p i{background:var(--r-pend)}.wley .x i{background:var(--r-pas)}
 .wtabla tr.w-rechazada,.wtabla tr.w-cancelada,.wcon.w-cerrada{opacity:.5}
 .wcon{border-top:1px solid var(--line);padding:10px 0}
+.wcon-cerr{border-top:1px solid var(--line);margin-top:4px}
+.wcon-cerr>summary{cursor:pointer;padding:10px 0;color:var(--muted);font-weight:600;font-size:13.5px}
+.wcon-cerr .wcon{opacity:.7}
 /* solapa Pedidos: productos */
 .pcat td{background:var(--surface-2);font-weight:700;font-size:13px;letter-spacing:.02em}
 .pcat td span{float:right;font-weight:400;color:var(--muted)}
@@ -776,7 +779,7 @@ button.wcal-d{cursor:pointer} button.wcal-d:hover{filter:brightness(1.18)}
 const SUPABASE_URL='https://cgkpklimplpedgxbgzvu.supabase.co';
 const SUPABASE_KEY='sb_publishable_yG1hrdoynoxBBYh9LX7QpA_we_bb_qC';
 
-const VERSION='3.40';
+const VERSION='3.41';
 
 /* Solapas. Para sumar otra sociedad con la misma planilla, agregá una línea
    con otro "empresa". Las solapas de otro tipo se agregan más adelante. */
@@ -1340,13 +1343,16 @@ async function renderWeb(){
         <td class="wa"><div class="wa2"><button class="btn" type="button" data-w-editar="${r.id}" title="Cambiar fecha, hora, personas o datos">Editar</button><a class="btn" href="${esc(waLink(r.telefono,txt))}" target="_blank" rel="noopener" title="Abre WhatsApp con el mensaje de confirmación">WhatsApp</a></div></td>
       </tr>`;}).join('');
   }).join('');
-  const filasCon=con.map(c=>`<div class="wcon w-${c.estado}">
+  const filaCon=c=>`<div class="wcon w-${c.estado}">
       <div class="wcon-h"><b>${esc(W_TIPO[c.tipo]||c.tipo)}</b> · ${esc(c.nombre)}<span>${esc(new Date(c.creada).toLocaleDateString('es-ES',{day:'numeric',month:'short'}))}</span></div>
       <div class="wcon-d">${c.fecha?`📅 ${esc(fechaLargaW(c.fecha))}`:''}${c.personas?` · 👥 ${c.personas}`:''} · <a href="tel:${esc(c.telefono)}">${esc(c.telefono)}</a>${c.email?` · <a href="mailto:${esc(c.email)}">${esc(c.email)}</a>`:''}</div>
       ${c.mensaje?`<p>${esc(c.mensaje)}</p>`:''}
       <div class="wcon-a"><select data-w-con="${c.id}" aria-label="Estado de la consulta">${optEst(W_EST_CON,c.estado)}</select>
         <a class="btn" href="${esc(waLink(c.telefono,`¡Hola ${c.nombre}! Te escribimos de Terry's Burgers por tu consulta de ${(W_TIPO[c.tipo]||'evento').toLowerCase()}.`))}" target="_blank" rel="noopener">WhatsApp</a></div>
-    </div>`).join('');
+    </div>`;
+  // Las cerradas van juntas al final, plegadas, para que no ocupen lugar.
+  const conAbiertas=con.filter(c=>c.estado!=='cerrada'), conCerradas=con.filter(c=>c.estado==='cerrada');
+  const filasCon=conAbiertas.map(filaCon).join('')+(conCerradas.length?`<details class="wcon-cerr"><summary>Cerradas (${conCerradas.length})</summary>${conCerradas.map(filaCon).join('')}</details>`:'');
   const filasAge=age.map(a=>`<div class="wage${a.fecha<hoy?' pasada':''}">
       <span class="wage-f">${esc(fmtFecha(a.fecha))}${a.hora?` · ${esc(a.hora)}`:''}</span>
       <span class="wage-t"><b>${esc(a.titulo)}</b>${a.descripcion?`<small>${esc(a.descripcion)}</small>`:''}</span>
@@ -1377,7 +1383,7 @@ async function renderWeb(){
         <div class="wag-l">${filasAge||'<div class="vacio">Sin fechas cargadas.</div>'}</div>
       </div></div>
     <div class="panel"><h2>Consultas de eventos</h2><div class="sub">Eventos privados y catering pedidos desde la web${pendC?` · <b>${pendC} nuevas</b>`:''}.</div>
-      ${filasCon||'<div class="vacio">Todavía no llegó ninguna consulta.</div>'}</div>
+      ${conAbiertas.length?'':`<div class="vacio">${conCerradas.length?'No hay consultas abiertas.':'Todavía no llegó ninguna consulta.'}</div>`}${filasCon}</div>
     ${panelAvisos(avisos)}</div>`;
   estadoRecordatorios();
   contarPendientesWeb();
