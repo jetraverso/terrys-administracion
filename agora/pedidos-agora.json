@@ -22,6 +22,8 @@
   "takeAwayMesaLibre": true,
   "takeAwayMinutosAntes": 0,
   "impresoraComprobante": "Barra sin cajon",
+  "imprimirTakeAway": true,
+  "imprimirReservas": true,
   "cadaSegundos": 5,
   "cadaSegundosFuera": 60,
   "horarios": [

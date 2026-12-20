@@ -5430,3 +5430,131 @@ revoke all on function public.mov_ordenar(bigint[]) from public, anon;
 grant execute on function public.mov_ordenar(bigint[]) to authenticated;
 
 notify pgrst, 'reload schema';
+
+-- =====================================================================
+-- PARTE 38 · Aviso impreso en el local (independiente de Ágora)
+-- El TPV pregunta cada pocos segundos qué pedidos take away de la web y qué reservas
+-- nuevas todavía no se imprimieron, imprime un ticket de aviso en la impresora de la
+-- barra y los marca. No depende de que el pedido haya entrado a Ágora ni de la jornada.
+-- Al correr esta parte, todo lo que ya existe queda como impreso (no imprime lo viejo).
+-- =====================================================================
+
+alter table public.pedidos_take add column if not exists impreso_tpv timestamptz;
+alter table public.reservas     add column if not exists impreso_tpv timestamptz;
+
+update public.pedidos_take set impreso_tpv = now() where impreso_tpv is null;
+update public.reservas     set impreso_tpv = now() where impreso_tpv is null;
+
+-- Pendientes de imprimir: take away de la web (no terraza ni camareros) y reservas,
+-- de las últimas 24 horas. Datos completos: el ticket queda en el local, no viaja a ntfy.
+create or replace function public.tpv_imprimir_pendientes(p_token text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if not public._token_valido('agora', p_token) then
+    raise exception 'token inválido' using errcode = '28000';
+  end if;
+  return jsonb_build_object(
+    'pedidos', coalesce((
+      select jsonb_agg(jsonb_build_object(
+               'id', p.id, 'dia', p.dia, 'hora', to_char(p.hora, 'HH24:MI'),
+               'nombre', p.nombre, 'telefono', p.telefono, 'comentario', p.comentario,
+               'lineas', p.items, 'total', p.total, 'pagado', coalesce(p.pagado, false),
+               'creado', to_char(p.creado at time zone 'Europe/Madrid', 'DD/MM HH24:MI'))
+             order by p.id)
+        from public.pedidos_take p
+       where p.impreso_tpv is null and p.mesa is null and p.agora_centro is null
+         and p.estado <> 'cancelado' and p.creado > now() - interval '24 hours'), '[]'::jsonb),
+    'reservas', coalesce((
+      select jsonb_agg(jsonb_build_object(
+               'id', r.id, 'fecha', r.fecha, 'hora', to_char(r.hora, 'HH24:MI'), 'personas', r.personas,
+               'nombre', r.nombre, 'telefono', r.telefono, 'comentario', r.comentario, 'estado', r.estado,
+               'creada', to_char(r.creada at time zone 'Europe/Madrid', 'DD/MM HH24:MI'))
+             order by r.id)
+        from public.reservas r
+       where r.impreso_tpv is null and r.estado in ('pendiente', 'confirmada')
+         and r.creada > now() - interval '24 hours'), '[]'::jsonb));
+end;
+$$;
+revoke all on function public.tpv_imprimir_pendientes(text) from public;
+grant execute on function public.tpv_imprimir_pendientes(text) to anon, authenticated;
+
+create or replace function public.tpv_imprimir_marcar(p_token text, p_pedidos bigint[], p_reservas bigint[])
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if not public._token_valido('agora', p_token) then
+    raise exception 'token inválido' using errcode = '28000';
+  end if;
+  update public.pedidos_take set impreso_tpv = now()
+   where id = any(coalesce(p_pedidos, '{}')) and impreso_tpv is null;
+  update public.reservas set impreso_tpv = now()
+   where id = any(coalesce(p_reservas, '{}')) and impreso_tpv is null;
+end;
+$$;
+revoke all on function public.tpv_imprimir_marcar(text, bigint[], bigint[]) from public;
+grant execute on function public.tpv_imprimir_marcar(text, bigint[], bigint[]) to anon, authenticated;
+
+-- =====================================================================
+-- PARTE 39 · Pedidos take away de la web en update.terrysburgers.com
+-- Para los usuarios del local (premios_staff: caja o admin), como las reservas.
+-- Solo los take away de la web (sin terraza ni camareros), de hoy en adelante.
+-- =====================================================================
+
+create or replace function public.chequeos_pedidos(p_dias int default 2)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+declare
+  v_hoy date := (now() at time zone 'Europe/Madrid')::date;
+begin
+  if not public.premios_es_staff() then raise exception 'Sin permiso' using errcode = '42501'; end if;
+  return coalesce((
+    select jsonb_agg(jsonb_build_object(
+             'id', p.id, 'dia', p.dia, 'hora', to_char(p.hora, 'HH24:MI'),
+             'nombre', p.nombre, 'telefono', p.telefono, 'comentario', p.comentario,
+             'items', p.items, 'total', p.total, 'pagado', coalesce(p.pagado, false),
+             'estado', p.estado, 'creado', p.creado,
+             'agora', case when p.agora_estado = 'enviado' then 'WEB-' || p.agora_numero end)
+           order by p.dia, p.hora, p.id)
+      from public.pedidos_take p
+     where p.mesa is null and p.agora_centro is null
+       and p.dia between v_hoy and v_hoy + least(greatest(coalesce(p_dias, 2), 1), 7)), '[]'::jsonb);
+end;
+$$;
+revoke execute on function public.chequeos_pedidos(int) from public, anon;
+grant  execute on function public.chequeos_pedidos(int) to authenticated;
+
+-- Cambiar el estado desde el iPad (Nuevo / Preparando / Listo / Entregado / Cancelado).
+create or replace function public.chequeos_pedido_estado(p_id bigint, p_estado text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  r public.pedidos_take;
+begin
+  if not public.premios_es_staff() then raise exception 'Sin permiso' using errcode = '42501'; end if;
+  if p_estado not in ('nuevo', 'preparando', 'listo', 'entregado', 'cancelado') then
+    raise exception 'Estado no válido';
+  end if;
+  update public.pedidos_take set estado = p_estado, actualizado = now()
+   where id = p_id and mesa is null and agora_centro is null
+     and dia >= (now() at time zone 'Europe/Madrid')::date - 1
+  returning * into r;
+  if r.id is null then raise exception 'No existe ese pedido'; end if;
+  return jsonb_build_object('id', r.id, 'estado', r.estado);
+end;
+$$;
+revoke execute on function public.chequeos_pedido_estado(bigint, text) from public, anon;
+grant  execute on function public.chequeos_pedido_estado(bigint, text) to authenticated;

@@ -173,6 +173,26 @@ function MesaTakeAwayLibre {
   } catch { Escribir "No se pudieron leer las mesas de take away: $($_.Exception.Message -replace '\s+', ' ')" }
   return $null
 }
+# Jornada de Agora abierta? (SystemCloseOut: la jornada abierta es la fila sin CloseDate.)
+# Con la jornada cerrada Agora rechaza el pedido PERO igual imprime la comanda en cada intento,
+# asi que mientras este cerrada no se le manda nada. $null = no se pudo leer (se manda igual, como antes).
+$jornadaAntes = 'x'
+function JornadaAbierta {
+  $r = $null
+  try {
+    $t = AgoraSql "select count(*) as n from dbo.SystemCloseOut where CloseDate is null and OpenDate is not null"
+    $r = ([int]$t.Rows[0].n -gt 0)
+  } catch {
+    if ($script:jornadaAntes -ne 'error') { Escribir "No se pudo leer la jornada de Agora (se manda igual): $($_.Exception.Message -replace '\s+', ' ')" }
+    $script:jornadaAntes = 'error'; return $null
+  }
+  $e = if ($r) { 'abierta' } else { 'cerrada' }
+  if ($script:jornadaAntes -ne $e) {
+    Escribir $(if ($r) { 'Jornada de Agora abierta: se mandan los pedidos.' } else { 'Jornada de Agora cerrada: los pedidos esperan sin mandarse (no se imprime nada).' })
+    $script:jornadaAntes = $e
+  }
+  return $r
+}
 function Txt($v) { if ($v -is [DBNull] -or $null -eq $v) { return '' } return [string]$v }
 function ColorAgora($v) { $s = Txt $v; if ($s -match '([0-9A-Fa-f]{6})$') { return '#' + $Matches[1].ToLower() } return $null }
 $huellaCartaPos = ''
@@ -409,14 +429,18 @@ function TextoComprobante($p, $mesa, $num) {
   return ,$t
 }
 function ImprimirComprobante($p, $mesa, $num) {
+  return (ImprimirLineas (TextoComprobante $p $mesa $num) "Pedido web $($p.id)")
+}
+# Imprime lineas de texto en la impresora de Windows de los comprobantes (las que empiezan con ! van grandes)
+function ImprimirLineas($lineas, $titulo) {
   $nombreImp = if ($null -ne $opc.impresoraComprobante) { [string]$opc.impresoraComprobante } else { 'Impresora Barra' }
   if (-not $nombreImp) { return $null }
   Add-Type -AssemblyName System.Drawing
-  $script:lineasImp = TextoComprobante $p $mesa $num
+  $script:lineasImp = $lineas
   $doc = New-Object System.Drawing.Printing.PrintDocument
   $doc.PrinterSettings.PrinterName = $nombreImp
   if (-not $doc.PrinterSettings.IsValid) { throw "No existe la impresora '$nombreImp' en este TPV." }
-  $doc.DocumentName = "Pedido web $($p.id)"
+  $doc.DocumentName = $titulo
   $doc.DefaultPageSettings.Margins = New-Object System.Drawing.Printing.Margins(4, 4, 4, 4)
   $doc.add_PrintPage({
     param($emisor, $e)
@@ -434,6 +458,96 @@ function ImprimirComprobante($p, $mesa, $num) {
   })
   $doc.Print()
   return $nombreImp
+}
+
+# ---------- aviso IMPRESO de pedidos take away y reservas nuevas (parte 38) ----------
+# Independiente de Agora: sale apenas llegan, aunque la jornada este cerrada o el pedido no haya
+# entrado. Va a la misma impresora que los comprobantes. imprimirTakeAway / imprimirReservas en
+# pedidos-agora.json (false = no). Los pagados online imprimen ademas su comprobante al entrar a la mesa.
+$C2 = @{ eur = [char]0x20AC; no = [char]0x00BA; enie = [char]0x00D1; a = [char]0x00E1; e = [char]0x00E9 }
+$diasSemana = @('DOMINGO', 'LUNES', 'MARTES', 'MIERCOLES', 'JUEVES', 'VIERNES', 'SABADO')
+function Euros($v) { return ([double]$v).ToString('0.00', [Globalization.CultureInfo]::InvariantCulture).Replace('.', ',') + ' ' + $C2.eur }
+function CuandoTexto($fecha) {
+  $d = if ($fecha -is [datetime]) { $fecha.Date } else { [datetime]::ParseExact(([string]$fecha).Substring(0, 10), 'yyyy-MM-dd', $null) }
+  $hoy = (Get-Date).Date
+  $pre = if ($d -eq $hoy) { 'HOY ' } elseif ($d -eq $hoy.AddDays(1)) { 'MA' + $C2.enie + 'ANA ' } else { '' }
+  return $pre + $diasSemana[[int]$d.DayOfWeek] + ' ' + $d.ToString('dd/MM')
+}
+function TextoAvisoPedido($p) {
+  $t = New-Object System.Collections.ArrayList
+  [void]$t.Add('!NUEVO PEDIDO WEB')
+  [void]$t.Add('!TAKE AWAY n' + $C2.no + ' ' + $p.id)
+  [void]$t.Add('Recibido ' + $p.creado)
+  [void]$t.Add('')
+  [void]$t.Add('!RETIRA ' + (CuandoTexto $p.dia))
+  [void]$t.Add('!A LAS ' + $p.hora)
+  [void]$t.Add('Cliente: ' + $p.nombre)
+  if ($p.telefono) { [void]$t.Add('Tel: ' + $p.telefono) }
+  [void]$t.Add('--------------------------------')
+  foreach ($l in @($p.lineas | ForEach-Object { $_ })) {
+    if (-not $l) { continue }
+    $imp = ([double]$l.cant * [double]$l.precio).ToString('0.00', [Globalization.CultureInfo]::InvariantCulture).Replace('.', ',')
+    $nom = ('{0} x {1}' -f $l.cant, $l.nombre)
+    if ($nom.Length -gt 24) { [void]$t.Add($nom.Substring(0, 24) + $imp.PadLeft(8)); [void]$t.Add('   ' + $nom.Substring(24)) }
+    else { [void]$t.Add($nom.PadRight(24) + $imp.PadLeft(8)) }
+    if ($l.extra) { [void]$t.Add('   ' + [string]$l.extra) }
+  }
+  [void]$t.Add('--------------------------------')
+  [void]$t.Add('!TOTAL ' + (Euros $p.total))
+  [void]$t.Add('')
+  if ($p.pagado) { [void]$t.Add('!*** PAGADO ***'); [void]$t.Add('Pagado con tarjeta en la web.') }
+  else { [void]$t.Add('!PAGO EN MOSTRADOR'); [void]$t.Add('Cobrar al retirar.') }
+  if ($p.comentario) { [void]$t.Add(''); [void]$t.Add('Comentario: ' + [string]$p.comentario) }
+  [void]$t.Add('')
+  [void]$t.Add('Aviso de pedido: NO es la comanda.')
+  [void]$t.Add('Revisar que este en Agora.')
+  return ,$t
+}
+function TextoAvisoReserva($r) {
+  $t = New-Object System.Collections.ArrayList
+  [void]$t.Add('!NUEVA RESERVA')
+  [void]$t.Add('Recibida ' + $r.creada + '  (n' + $C2.no + ' ' + $r.id + ')')
+  [void]$t.Add('')
+  [void]$t.Add('!' + (CuandoTexto $r.fecha))
+  [void]$t.Add('!' + $r.hora + ' - ' + $r.personas + ' PERSONA' + $(if ([int]$r.personas -ne 1) { 'S' } else { '' }))
+  [void]$t.Add('Nombre: ' + $r.nombre)
+  if ($r.telefono) { [void]$t.Add('Tel: ' + $r.telefono) }
+  if ($r.comentario) { [void]$t.Add('Comentario: ' + [string]$r.comentario) }
+  [void]$t.Add('')
+  [void]$t.Add($(if ($r.estado -eq 'confirmada') { 'Estado: CONFIRMADA' } else { 'Estado: SIN CONFIRMAR (confirmar por WhatsApp)' }))
+  return ,$t
+}
+$avisoImpError = @{}
+function ImprimirNuevos {
+  if ($opc.imprimirTakeAway -eq $false -and $opc.imprimirReservas -eq $false) { return }
+  $r = Supabase 'tpv_imprimir_pendientes' @{ p_token = $cfg.integracionToken }
+  if (-not $r) { return }
+  $okP = @(); $okR = @()
+  $trabajos = @()
+  foreach ($p in @($r.pedidos | ForEach-Object { $_ })) {
+    if (-not $p) { continue }
+    if ($opc.imprimirTakeAway -eq $false -or $script:comprobantesHechos.ContainsKey([long]$p.id)) { $okP += [long]$p.id; continue }
+    $trabajos += @{ tipo = 'P'; id = [long]$p.id; lineas = (TextoAvisoPedido $p); titulo = "Aviso pedido web $($p.id)" }
+  }
+  foreach ($x in @($r.reservas | ForEach-Object { $_ })) {
+    if (-not $x) { continue }
+    if ($opc.imprimirReservas -eq $false) { $okR += [long]$x.id; continue }
+    $trabajos += @{ tipo = 'R'; id = [long]$x.id; lineas = (TextoAvisoReserva $x); titulo = "Aviso reserva $($x.id)" }
+  }
+  foreach ($w in $trabajos) {
+    $k = $w.tipo + $w.id
+    if ($Simular) { Escribir "SIMULADO aviso impreso $k : $(($w.lineas | ForEach-Object { $_.TrimStart('!') }) -join ' | ')"; continue }
+    try {
+      $imp = ImprimirLineas $w.lineas $w.titulo
+      if ($w.tipo -eq 'P') { $okP += $w.id } else { $okR += $w.id }
+      Escribir "Aviso impreso: $(if ($w.tipo -eq 'P') { 'pedido take away' } else { 'reserva' }) $($w.id) en '$imp'."
+    } catch {
+      if (-not $script:avisoImpError.ContainsKey($k)) { Escribir "No se pudo imprimir el aviso $k : $($_.Exception.Message -replace '\s+', ' ')"; $script:avisoImpError[$k] = 1 }
+    }
+  }
+  if ($okP.Count -or $okR.Count) {
+    Supabase 'tpv_imprimir_marcar' @{ p_token = $cfg.integracionToken; p_pedidos = $okP; p_reservas = $okR } | Out-Null
+  }
 }
 
 # ---------- aviso al celular (ntfy) desde la conexion del local ----------
@@ -531,6 +645,8 @@ function Vuelta {
   }
   # (PowerShell 5.1 devuelve el arreglo JSON como un solo objeto: el pipe lo separa en pedidos)
   $pendientes = @(Supabase 'agora_pendientes' @{ p_token = $cfg.integracionToken } | ForEach-Object { $_ })
+  $jornada = $null
+  if (@($pendientes | Where-Object { $_ }).Count -gt 0 -and -not $Simular) { $jornada = JornadaAbierta }
   foreach ($p in $pendientes) {
     if (-not $p) { continue }
     $num = [int]$opc.offsetNumero + [int]$p.id
@@ -540,6 +656,11 @@ function Vuelta {
     if ($antes -gt 0 -and $p.pagado -and -not $p.mesa -and -not $p.agora_centro -and $opc.takeAwayPagadoAMesa -ne $false) {
       try { $retira = [datetime]::ParseExact(('{0} {1}' -f ([string]$p.dia).Substring(0, 10), $p.hora), 'yyyy-MM-dd HH:mm', $null) } catch { $retira = Get-Date }
       if ($retira.AddMinutes(-$antes) -gt (Get-Date)) { continue }
+    }
+    if ($jornada -eq $false) {
+      # no se manda (Agora imprimiria la comanda igual); Supabase lo vuelve a dar en 1 minuto (parte 29)
+      try { Supabase 'agora_marcar' @{ p_token = $cfg.integracionToken; p_id = [long]$p.id; p_ok = $false; p_numero = $null; p_error = 'El tpv no tiene la jornada abierta (esperando, todavia no se mando a Agora)' } | Out-Null } catch {}
+      continue
     }
     $script:mesaElegida = $null; $script:mesaComprobante = $null
     try {
@@ -567,7 +688,7 @@ function Vuelta {
         Escribir "OK  pedido $($p.id) -> Agora $($opc.serie)-$num, retira $($p.dia) $($p.hora), $($pedido.Totals.GrossAmount) EUR"
       }
       if ($script:mesaComprobante) {
-        try { $imp = ImprimirComprobante $p $script:mesaComprobante $num; if ($imp) { Escribir "Comprobante del pedido $($p.id) impreso en '$imp'." } }
+        try { $imp = ImprimirComprobante $p $script:mesaComprobante $num; if ($imp) { $script:comprobantesHechos[[long]$p.id] = 1; Escribir "Comprobante del pedido $($p.id) impreso en '$imp'." } }
         catch { Escribir "No se pudo imprimir el comprobante del pedido $($p.id): $($_.Exception.Message -replace '\s+', ' ')" }
       }
     } catch {
@@ -581,10 +702,19 @@ function Vuelta {
 }
 
 Escribir "enviar-pedidos arranca (cada $cada s en horario, $cadaFuera s fuera$(if ($Simular) { ', SIMULANDO' }))."
+$latido = Join-Path $env:ProgramData 'TerrysPedidos\latido.txt'
+try { New-Item -ItemType Directory -Force -Path (Split-Path $latido) | Out-Null } catch {}
+$comprobantesHechos = @{}
+$errImprimir = $null
 $fallas = 0
 while ($true) {
   try {
     Vuelta
+    # aviso impreso de take away y reservas (despues de Vuelta: si el pedido pagado ya entro y saco su comprobante, no se repite)
+    try { ImprimirNuevos; $script:errImprimir = $null } catch {
+      $m = $_.Exception.Message -replace '\s+', ' '
+      if ($m -ne $script:errImprimir) { Escribir "Avisos impresos: $m"; $script:errImprimir = $m }
+    }
     if ($fallas -gt 0) { Escribir 'Conexion recuperada.' }
     $fallas = 0
   } catch {
@@ -596,6 +726,8 @@ while ($true) {
       Escribir "No se pudo revisar ($fallas): $m"
     }
   }
+  # latido para vigilar-pedidos.ps1 (archivo local, no en el Drive): si deja de actualizarse, lo reinicia
+  try { Set-Content -Path $latido -Value (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') -Encoding ASCII } catch {}
   if ($UnaVez -or $Simular) { break }
   Start-Sleep -Seconds (Espera)
 }
