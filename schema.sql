@@ -5980,3 +5980,70 @@ notify pgrst, 'reload schema';
 select d.dia, d.mediodia, d.noche, d.motivo,
        (select count(*) from public.reservas r where r.fecha = d.dia and r.estado in ('pendiente', 'confirmada')) as reservas_activas
   from public.reservas_dias d order by d.dia;
+
+-- =====================================================================
+-- PARTE 43 · Pedidos take away: no se aceptan en los turnos cerrados
+-- ---------------------------------------------------------------------
+-- Usa los mismos días de la parte 42 (Administración → Reservas → Calendario).
+-- El control está en _pedido_take_datos(), que usan web_pedir() (pagar al
+-- retirar) y web_pagar() (tarjeta): un turno cerrado se rechaza ANTES de ir
+-- al pago. «Lleno» y el cupo no frenan los pedidos: son de las mesas.
+-- La terraza (pedidos de mesa) y la página de camareros no cambian.
+-- =====================================================================
+
+do $$ begin if to_regclass('public.reservas_dias') is null then raise exception 'Falta correr antes la parte 42'; end if; end $$;
+
+create or replace function public._pedido_take_datos(p jsonb)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_hoy   date := (now() at time zone 'Europe/Madrid')::date;
+  v_ahora time := (now() at time zone 'Europe/Madrid')::time;
+  v_dia date; v_hora time;
+  v_tel text := public._txt(p ->> 'telefono', 30);
+  v_l jsonb;
+begin
+  begin
+    v_dia  := (p ->> 'dia')::date;
+    v_hora := (p ->> 'hora')::time;
+  exception when others then
+    raise exception 'datos inválidos' using errcode = '22023';
+  end;
+  if v_dia is null or v_dia < v_hoy or v_dia > v_hoy + 1 then
+    raise exception 'día fuera de rango' using errcode = '22023';
+  end if;
+  if v_hora is null or extract(minute from v_hora)::int % 15 <> 0
+     or not (v_hora between time '13:15' and time '15:30' or v_hora between time '20:15' and time '23:00') then
+    raise exception 'horario sin pedidos' using errcode = '22023';
+  end if;
+  if v_dia = v_hoy and v_hora < v_ahora + interval '30 minutes' then
+    raise exception 'horario pasado' using errcode = '22023';
+  end if;
+  -- turno cerrado en Reservas → Calendario («lleno» y el cupo son solo para las mesas)
+  if exists (select 1 from public.reservas_dias
+              where dia = v_dia and case when v_hora >= time '17:00' then noche else mediodia end = 'cerrado') then
+    raise exception 'horario cerrado ese día' using errcode = '22023';
+  end if;
+  if v_tel is null or v_tel !~ '^[0-9 +().-]{6,30}$' then
+    raise exception 'teléfono inválido' using errcode = '22023';
+  end if;
+  if public._txt(p ->> 'nombre', 80) is null or char_length(public._txt(p ->> 'nombre', 80)) < 2 then
+    raise exception 'falta el nombre' using errcode = '22023';
+  end if;
+  v_l := public._pedido_lineas(p -> 'items', false, v_dia, v_hora);
+  if (select count(*) from public.pedidos_take where telefono = v_tel and creado > now() - interval '1 day') >= 5
+     or (select count(*) from public.pedidos_take where creado > now() - interval '1 day') >= 300 then
+    raise exception 'demasiados pedidos, llamanos' using errcode = '54000';
+  end if;
+  return jsonb_build_object(
+    'dia', v_dia, 'hora', to_char(v_hora, 'HH24:MI'), 'nombre', public._txt(p ->> 'nombre', 80), 'telefono', v_tel,
+    'comentario', public._txt(p ->> 'comentario', 500), 'lineas', v_l -> 'lineas',
+    'unidades', (v_l ->> 'unidades')::int, 'total', (v_l ->> 'total')::numeric, 'mesa', null, 'email', public._email(p ->> 'email'));
+end;
+$$;
+revoke all on function public._pedido_take_datos(jsonb) from public, anon, authenticated;
+
+notify pgrst, 'reload schema';
