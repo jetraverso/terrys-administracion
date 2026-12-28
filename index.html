@@ -606,6 +606,17 @@ button.wcal-d{cursor:pointer} button.wcal-d:hover{filter:brightness(1.18)}
 .modal .fx .fx-vacio{padding:18px;text-align:center;color:var(--muted)}
 .modal .fx .fx-vacio.bad{color:var(--danger)}
 .modal .fx-add{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
+.modal .fx select{padding:7px 6px;border:1px solid var(--line-2);border-radius:7px;background:var(--paper);color:inherit;font:inherit;max-width:150px}
+.modal .fx .fx-emp{display:block;margin-bottom:3px}
+.modal .fx .fx-prev{display:block;font-size:11px;color:var(--muted);margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:240px}
+.modal .fx .fx-prev b{color:var(--ink-2);font-weight:600}
+.modal .fx-pick{margin-top:10px;padding:12px 14px;border:1px solid var(--line-2);border-radius:10px;background:var(--surface-2)}
+.modal .fx-pick-t{font-size:13px;color:var(--muted);margin-bottom:6px}
+.modal .fx-pick label.chk{padding:3px 0}
+.modal .fx-pick .fx-pick-imp{margin-left:auto;font-variant-numeric:tabular-nums;color:var(--ink-2)}
+.modal .fx-pick .fx-pick-tot{border-top:1px solid var(--line);margin-top:6px;padding-top:8px}
+.modal .row .izq2{margin-right:auto}
+.modal .row .izq:has(+.izq2){margin-right:0}
 .modal code{font-size:12.5px;background:var(--surface-2);padding:1px 5px;border-radius:4px}
 .aviso-doble button{margin-left:6px}
 .aviso-doble.info{background:var(--accent-soft);color:var(--accent-ink)}
@@ -787,7 +798,7 @@ button.wcal-d{cursor:pointer} button.wcal-d:hover{filter:brightness(1.18)}
         <li>Tipo, Desde, Hacia y Estado recuerdan lo que ya cargaste en esa misma columna: flechas para elegir, Enter o Tab para aceptar.</li>
         <li>Información: escribí el texto y ponele el link de la factura con el botón de la cadenita o Ctrl/Cmd + K (o pegá el link directo y queda como FACTURA). Al tener link, Facturas se tilda sola.</li>
         <li>Las filas azuladas con la etiqueta Ágora son las ventas de cada día, cargadas solas desde el TPV: no se editan ni se borran (si el día se vuelve a subir, se actualizan). Con el filtro "Ocultar ventas" desaparecen de la vista.</li>
-        <li>"Gastos fijos": la lista de lo que se paga todos los meses (alquiler, gestoría, seguros…) y las nóminas. Desde 5 días antes de fin de mes se cargan solos para el mes siguiente; las nóminas con el total de Personal → Sueldos del mes que termina. Esas filas llevan la etiqueta Fijo y se editan o borran como cualquier otra (si borrás una, no vuelve).</li>
+        <li>"Gastos fijos": la lista de lo que se paga todos los meses (alquiler, gestoría, seguros…) y las nóminas de cada empleado. Desde 5 días antes de fin de mes se cargan solos para el mes siguiente, con el mes agregado al detalle (el del gasto, o el anterior para las nóminas); las nóminas con lo de Personal → Sueldos del mes que termina. Esas filas llevan la etiqueta Fijo y se editan o borran como cualquier otra (si borrás una, no vuelve).</li>
         <li>"Exportar para la gestora": baja un Excel del período que elijas con la hoja Compras (esta planilla, con links a las facturas y colores) y la hoja Ventas (el informe diario de Ágora por tipo de IVA), más un resumen por mes. Las filas por revisar van marcadas en amarillo: conviene aprobarlas antes de enviarlo.</li>
         <li>"Actualizar facturas" le pide a Claude que revise la carpeta de Drive del mes que estás viendo (o de todo el año en la vista anual) y cargue las nuevas. Lo atiende la Mac de Juan con la app de Claude abierta; tarda unos minutos y la página avisa cuando termina.</li>
         <li>Las filas amarillentas con el botón "Aprobar ✓" son facturas leídas solas desde la carpeta de Drive: revisalas contra el original (link en Información), corregí lo que haga falta y aprobalas. Filtro "Por revisar" para verlas juntas.</li>
@@ -804,7 +815,7 @@ button.wcal-d{cursor:pointer} button.wcal-d:hover{filter:brightness(1.18)}
 <div id="toastHost"></div>
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-<script src="personal.js?v=5"></script>
+<script src="personal.js?v=6"></script>
 <script>
 /* ============================================================
    CONEXIÓN — pegá acá los datos de tu proyecto de Supabase
@@ -814,7 +825,7 @@ button.wcal-d{cursor:pointer} button.wcal-d:hover{filter:brightness(1.18)}
 const SUPABASE_URL='https://cgkpklimplpedgxbgzvu.supabase.co';
 const SUPABASE_KEY='sb_publishable_yG1hrdoynoxBBYh9LX7QpA_we_bb_qC';
 
-const VERSION='3.44';
+const VERSION='3.45';
 
 /* Solapas. Para sumar otra sociedad con la misma planilla, agregá una línea
    con otro "empresa". Las solapas de otro tipo se agregan más adelante. */
@@ -996,12 +1007,13 @@ const db=SB?{
   async remove(id){ const {error}=await sbc.from('movimientos').delete().eq('id',id); if(error) throw error; },
   async fijosList(){ const {data,error}=await sbc.from('gastos_fijos').select('*').eq('empresa',tab.empresa).order('orden',{nullsFirst:false}).order('id'); if(error) throw error; return data; },
   async fijoGuardar(g){
-    const v={empresa:tab.empresa,clase:g.clase,detalle:g.detalle,importe:g.importe,dia:g.dia,tipo:g.tipo||'',desde:g.desde||'',hacia:g.hacia||'',estado:g.estado||'',activo:g.activo!==false,orden:g.orden,actualizado:new Date().toISOString()};
+    const v={empresa:tab.empresa,clase:g.clase,detalle:g.detalle,mes_detalle:g.mes_detalle||'',empleado:g.empleado||null,importe:g.importe,dia:g.dia,tipo:g.tipo||'',desde:g.desde||'',hacia:g.hacia||'',estado:g.estado||'',activo:g.activo!==false,orden:g.orden,actualizado:new Date().toISOString()};
     if(g.id){ const {error}=await sbc.from('gastos_fijos').update(v).eq('id',g.id); if(error) throw error; return g.id; }
     v.ultimo_mes=g.ultimo_mes||null; const {data,error}=await sbc.from('gastos_fijos').insert(v).select('id').single(); if(error) throw error; return data.id;
   },
   async fijoBorrar(id){ const {error}=await sbc.from('gastos_fijos').delete().eq('id',id); if(error) throw error; },
   async fijosGenerar(mes,nom,solo){ const {data,error}=await sbc.rpc('fijos_generar',{p_empresa:tab.empresa,p_mes:mes,p_nominas:nom,p_solo_actualizar:!!solo}); if(error) throw error; return data; },
+  async fijosRehacer(mes){ const {data,error}=await sbc.rpc('fijos_rehacer',{p_empresa:tab.empresa,p_mes:mes}); if(error) throw error; return data; },
 }:(()=>{
   const key=e=>'terrys_admin_demo_'+e;
   const leer=e=>{ try{ return JSON.parse(localStorage.getItem(key(e))||'[]'); }catch(_){ return []; } };
@@ -1020,18 +1032,25 @@ const db=SB?{
     async ordenar(ids){ const l=leer(tab.empresa); ids.forEach((id,i)=>{ const o=l.find(x=>x.id===id); if(o) o.orden=i+1; }); grabar(tab.empresa,l); },
     // gastos fijos: misma lógica que fijos_generar() de la parte 40
     async fijosList(){ return leer('fijos_'+tab.empresa).sort((a,b)=>(a.orden||1e9)-(b.orden||1e9)||a.id-b.id); },
-    async fijoGuardar(g){ const F=leer('fijos_'+tab.empresa); let o=g.id&&F.find(x=>x.id===g.id); if(!o){ o={id:nuevoId(),ultimo_mes:g.ultimo_mes||null}; F.push(o); } Object.assign(o,{clase:g.clase,detalle:g.detalle,importe:g.importe,dia:g.dia,tipo:g.tipo||'',desde:g.desde||'',hacia:g.hacia||'',estado:g.estado||'',activo:g.activo!==false,orden:g.orden}); grabar('fijos_'+tab.empresa,F); return o.id; },
+    async fijoGuardar(g){ const F=leer('fijos_'+tab.empresa); let o=g.id&&F.find(x=>x.id===g.id); if(!o){ o={id:nuevoId(),ultimo_mes:g.ultimo_mes||null}; F.push(o); } Object.assign(o,{clase:g.clase,detalle:g.detalle,mes_detalle:g.mes_detalle||'',empleado:g.empleado||'',importe:g.importe,dia:g.dia,tipo:g.tipo||'',desde:g.desde||'',hacia:g.hacia||'',estado:g.estado||'',activo:g.activo!==false,orden:g.orden}); grabar('fijos_'+tab.empresa,F); return o.id; },
     async fijoBorrar(id){ grabar('fijos_'+tab.empresa,leer('fijos_'+tab.empresa).filter(x=>x.id!==id)); },
     async fijosGenerar(mes,nom,solo){
-      const l=leer(tab.empresa), F=leer('fijos_'+tab.empresa), y=+mes.slice(0,4), m=+mes.slice(5,7), fin=new Date(y,m,0).getDate();
-      const ant=m===1?`${y-1}-12`:`${y}-${pad(m-1)}`, nomb=k=>`${MESES[+k.slice(5,7)-1].toLowerCase()} ${k.slice(0,4)}`, crea=[], act=[];
-      if(nom>0) for(const r of l){ const g=F.find(x=>x.id===r.fijo_id); if(g&&g.clase==='nominas'&&r.fijo_mes===mes&&!r.pagado&&r.egreso===r.fijo_auto&&r.egreso!==nom){ act.push({id:r.id,detalle:r.detalle,antes:r.egreso,ahora:nom}); r.egreso=nom; r.fijo_auto=nom; } }
+      const l=leer(tab.empresa), F=leer('fijos_'+tab.empresa), y=+mes.slice(0,4), m=+mes.slice(5,7), fin=new Date(y,m,0).getDate(), crea=[], act=[];
+      const imp=g=>g.clase!=='nominas'?g.importe:!nom?null:!g.empleado?nom.total:(nom.emp[g.empleado]??null);
+      if(nom) for(const r of l){ const g=F.find(x=>x.id===r.fijo_id); if(!g||g.clase!=='nominas'||r.fijo_mes!==mes||r.pagado||r.egreso!==r.fijo_auto) continue; const n=imp(g); if(n>0&&n!==r.egreso){ act.push({id:r.id,detalle:r.detalle,antes:r.egreso,ahora:n}); r.egreso=n; r.fijo_auto=n; } }
       if(!solo) for(const g of F.filter(g=>g.activo!==false&&(!g.ultimo_mes||g.ultimo_mes<mes)).sort((a,b)=>(a.orden||1e9)-(b.orden||1e9)||a.id-b.id)){
-        const imp=g.clase==='nominas'?nom:g.importe; if(!(imp>0)) continue;
-        const o={id:nuevoId(),fecha:`${mes}-${pad(Math.min(g.dia,fin))}`,ingreso:null,egreso:imp,detalle:g.detalle.split('{mes_anterior}').join(nomb(ant)).split('{mes}').join(nomb(mes)),tipo:g.tipo,desde:g.desde,hacia:g.hacia,estado:g.estado,informacion:'',factura:'',pagado:false,clara:false,comentarios:'',fijo_id:g.id,fijo_mes:mes,fijo_auto:imp};
-        l.push(o); g.ultimo_mes=mes; crea.push({id:o.id,detalle:g.detalle,importe:imp});
+        const n=imp(g); if(!(n>0)) continue;
+        const o={id:nuevoId(),fecha:`${mes}-${pad(Math.min(g.dia,fin))}`,ingreso:null,egreso:n,detalle:fijoDetalle(g,mes),tipo:g.tipo,desde:g.desde,hacia:g.hacia,estado:g.estado,informacion:'',factura:'',pagado:false,clara:false,comentarios:'',fijo_id:g.id,fijo_mes:mes,fijo_auto:n};
+        l.push(o); g.ultimo_mes=mes; crea.push({id:o.id,detalle:g.detalle,importe:n});
       }
       grabar(tab.empresa,l); grabar('fijos_'+tab.empresa,F); return {mes,creados:crea,actualizados:act};
+    },
+    async fijosRehacer(mes){
+      let l=leer(tab.empresa); const F=leer('fijos_'+tab.empresa);
+      const borra=r=>r.fijo_id&&r.fijo_mes===mes&&!r.pagado&&!/https?:\/\//.test(r.informacion||'')&&r.egreso===r.fijo_auto;
+      const n=l.filter(borra).length; l=l.filter(r=>!borra(r)); grabar(tab.empresa,l);
+      for(const g of F) if(g.ultimo_mes>=mes&&!l.some(r=>r.fijo_id===g.id&&r.fijo_mes===mes)) g.ultimo_mes=mesAntK(mes);
+      grabar('fijos_'+tab.empresa,F); return {borrados:n,quedan:l.filter(r=>r.fijo_id&&r.fijo_mes===mes).length};
     },
   };
 })();
@@ -3612,16 +3631,25 @@ async function renderVentas(){
   }
 }
 
-/* ---------- gastos fijos (parte 40) ----------
+/* ---------- gastos fijos (partes 40 y 41) ----------
    Una lista de gastos que se repiten todos los meses (alquiler, gestoría, seguros…) más las
-   nóminas, que salen del total de Personal → Sueldos del mes anterior. Desde 5 días antes de
-   fin de mes, al abrir la página se cargan solos en Compras para el mes siguiente (una vez por
-   gasto y mes: si se borra la fila, no vuelve). La fila de nóminas se sigue poniendo al día con
-   el total de Sueldos mientras nadie le cambie el importe a mano ni la marque pagada. */
+   nóminas (por empleado o el total), que salen de Personal → Sueldos del mes anterior. Desde
+   5 días antes de fin de mes, al abrir la página se cargan solos en Compras para el mes
+   siguiente (una vez por gasto y mes: si se borra la fila, no vuelve). Al detalle se le agrega
+   solo el mes que corresponde: el del gasto (alquiler) o el anterior (nóminas: el mes trabajado).
+   Las nóminas se siguen poniendo al día con Sueldos mientras nadie les cambie el importe a mano
+   ni las marque pagadas. */
 const FIJOS_DIAS=5;
 let hayFijos=true;
 const mesIsoD=d=>`${d.getFullYear()}-${pad(d.getMonth()+1)}`;
 const mesNombre=k=>`${MESES[+k.slice(5,7)-1].toLowerCase()} ${k.slice(0,4)}`;
+const mesAntK=k=>{ const y=+k.slice(0,4), m=+k.slice(5,7); return m===1?`${y-1}-12`:`${y}-${pad(m-1)}`; };
+// lo mismo que _fijo_detalle() de la parte 41
+function fijoDetalle(g,mes){
+  const d=String(g.detalle||'').trim();
+  if(/\{mes(_anterior)?\}/.test(d)) return d.split('{mes_anterior}').join(mesNombre(mesAntK(mes))).split('{mes}').join(mesNombre(mes));
+  return (d+(g.mes_detalle==='actual'?' '+mesNombre(mes):g.mes_detalle==='anterior'?' '+mesNombre(mesAntK(mes)):'')).trim();
+}
 function fijosPlan(forzar){
   const h=new Date(), fin=new Date(h.getFullYear(),h.getMonth()+1,0).getDate();
   const act=mesIsoD(h), sig=mesIsoD(new Date(h.getFullYear(),h.getMonth()+1,1)), ant=mesIsoD(new Date(h.getFullYear(),h.getMonth()-1,1));
@@ -3630,51 +3658,78 @@ function fijosPlan(forzar){
 }
 async function nominasDe(mes){
   if(!window.Personal||!Personal.totalSueldos) return null;
-  try{ const t=await Personal.totalSueldos(SB?sbc:null,mes); return t.total>0?t:null; }catch(e){ console.warn('Sueldos',e); return null; }
+  try{ const t=await Personal.totalSueldos(SB?sbc:null,mes); return t&&t.emps&&t.emps.length?t:null; }catch(e){ console.warn('Sueldos',e); return null; }
 }
+const nomJson=t=>t?{total:t.total,emp:Object.fromEntries(t.emps.map(e=>[e.id,e.total]))}:null;
 async function generarFijos(forzar){
   if(!hayFijos) return null;
   const p=fijosPlan(forzar), nom=await nominasDe(p.sueldos);
   let r;
-  try{ r=await db.fijosGenerar(p.mes,nom?nom.total:null,p.solo); }
+  try{ r=await db.fijosGenerar(p.mes,nomJson(nom),p.solo); }
   catch(e){ if(/fijos_generar|gastos_fijos|schema cache|PGRST202/i.test(errMsg(e))){ hayFijos=false; return null; } throw e; }
   const nc=(r.creados||[]).length, na=(r.actualizados||[]).length;
   if(nc||na){
     await cargar(true);
     const ir=()=>{ year=+p.mes.slice(0,4); month=+p.mes.slice(5,7)-1; vista='planilla'; aplicarVista(); cargar(); };
-    const txt=nc?`Se cargaron ${pl(nc,'gasto fijo','gastos fijos')} de ${mesNombre(p.mes)}`:`Nóminas de ${mesNombre(p.mes)} puestas al día con Sueldos (${eur(r.actualizados[0].ahora)})`;
+    const txt=nc?`Se cargaron ${pl(nc,'gasto fijo','gastos fijos')} de ${mesNombre(p.mes)}`:`${pl(na,'nómina','nóminas')} de ${mesNombre(p.mes)} puesta${na>1?'s':''} al día con Sueldos`;
     toast(txt,'Ver',ir,9000);
   }
   return r;
 }
 function abrirFijos(){
-  if(SB&&!hayFijos){ abrirModal(`<h3>Gastos fijos</h3><p>Falta correr la <b>parte 40</b> del schema en Supabase (SQL Editor). Después actualizá la página.</p><div class="row"><button class="btn primary" id="fxCerrar">Cerrar</button></div>`,true).querySelector('#fxCerrar').onclick=cerrarModal; return; }
+  if(SB&&!hayFijos){ abrirModal(`<h3>Gastos fijos</h3><p>Falta correr la <b>parte 41</b> del schema en Supabase (SQL Editor). Después actualizá la página.</p><div class="row"><button class="btn primary" id="fxCerrar">Cerrar</button></div>`,true).querySelector('#fxCerrar').onclick=cerrarModal; return; }
+  const p=fijosPlan(true);
   const ov=abrirModal(`<h3>Gastos fijos</h3>
-    <p>Se cargan solos en Compras para el <b>mes siguiente</b>, desde ${FIJOS_DIAS} días antes de que termine el mes (al abrir la página). Las <b>nóminas</b> toman el total de Personal → Sueldos del mes que termina y se siguen poniendo al día mientras no cambies el importe a mano ni la marques pagada. En el detalle, <code>{mes}</code> se cambia por el mes del gasto y <code>{mes_anterior}</code> por el anterior.</p>
-    <div class="fx-wrap"><table class="fx"><thead><tr><th title="Activo">✓</th><th>Detalle</th><th>Importe</th><th>Día</th><th>Tipo</th><th>Desde</th><th>Hacia</th><th>Estado</th><th></th></tr></thead><tbody id="fxBody"><tr><td colspan="9" class="fx-vacio">Cargando…</td></tr></tbody></table></div>
-    <div class="fx-add"><button class="btn" id="fxAdd">+ Gasto fijo</button><button class="btn" id="fxNom">+ Nóminas (de Sueldos)</button></div>
+    <p>Se cargan solos en Compras para el <b>mes siguiente</b>, desde ${FIJOS_DIAS} días antes de que termine el mes (al abrir la página). Al detalle se le agrega solo el mes: el <b>del gasto</b> (alquiler de ${mesNombre(p.mes)}) o el <b>anterior</b> (nóminas: el mes trabajado, ${mesNombre(p.sueldos)}). Las <b>nóminas</b> toman lo de Personal → Sueldos y se siguen poniendo al día mientras no cambies el importe a mano ni las marques pagadas.</p>
+    <div class="fx-wrap"><table class="fx"><thead><tr><th title="Activo">✓</th><th>Detalle</th><th>Mes en el detalle</th><th>Importe</th><th>Día</th><th>Tipo</th><th>Desde</th><th>Hacia</th><th>Estado</th><th></th></tr></thead><tbody id="fxBody"><tr><td colspan="10" class="fx-vacio">Cargando…</td></tr></tbody></table></div>
+    <div class="fx-add"><button class="btn" id="fxAdd">+ Gasto fijo</button><button class="btn" id="fxNom">+ Nóminas de empleados</button></div>
+    <div class="fx-pick" id="fxPick" hidden></div>
     <datalist id="fxl-tipo"></datalist><datalist id="fxl-desde"></datalist><datalist id="fxl-hacia"></datalist><datalist id="fxl-estado"></datalist>
     <div class="msg" id="fxMsg"></div>
-    <div class="row"><button class="btn izq" id="fxYa" title="Carga ahora los gastos fijos del mes que viene (los que todavía no se cargaron)">Cargar ya el mes que viene</button><button class="btn" id="fxCancel">Cancelar</button><button class="btn primary" id="fxOk">Guardar</button></div>`);
+    <div class="row"><button class="btn izq" id="fxYa" title="Carga ahora los gastos fijos de ${mesNombre(p.mes)} que todavía no se cargaron">Cargar ya ${mesNombre(p.mes)}</button><button class="btn izq2" id="fxRehacer" title="Borra las filas de gastos fijos de ${mesNombre(p.mes)} sin pagar, sin factura y sin importe cambiado a mano, y las vuelve a cargar con lo de esta lista">Volver a cargar ${mesNombre(p.mes)}</button><button class="btn" id="fxCancel">Cancelar</button><button class="btn primary" id="fxOk">Guardar</button></div>`);
   ov.querySelector('.modal').classList.add('lg');
   const mem=memoria[tab.empresa]||{};
   for(const k of ['tipo','desde','hacia','estado']) ov.querySelector('#fxl-'+k).innerHTML=(mem[k]||[]).map(v=>`<option value="${esc(v)}">`).join('');
-  const body=ov.querySelector('#fxBody'), M=ov.querySelector('#fxMsg');
+  const body=ov.querySelector('#fxBody'), M=ov.querySelector('#fxMsg'), pick=ov.querySelector('#fxPick');
   let lista=[], borrados=[], nom=null;
-  const p=fijosPlan(true);
+  const emps=()=>nom?nom.emps:[];
+  const empDe=id=>emps().find(e=>e.id===id);
+  const impNom=g=>{ if(!nom) return null; if(!g.empleado) return nom.total; const e=empDe(g.empleado); return e?e.total:null; };
+  const detAuto=g=>g.empleado?`Nómina ${(empDe(g.empleado)||{}).nombre||''}`.trim():'Nóminas';
   const fila=(g,i)=>`<tr data-i="${i}">
     <td><input type="checkbox" data-f="activo" ${g.activo!==false?'checked':''} aria-label="Activo"></td>
-    <td><input type="text" data-f="detalle" value="${esc(g.detalle)}" placeholder="${g.clase==='nominas'?'Nóminas {mes_anterior}':'Alquiler {mes}'}"></td>
-    <td>${g.clase==='nominas'?`<span class="fx-nom" title="Total de Personal → Sueldos de ${mesNombre(p.sueldos)}">${nom?eur(nom.total):'de Sueldos'}<small>Sueldos de ${mesNombre(p.sueldos).split(' ')[0]}</small></span>`:`<input type="text" inputmode="decimal" data-f="importe" class="num" value="${g.importe!=null?fmt(+g.importe):''}" placeholder="0,00">`}</td>
+    <td><input type="text" data-f="detalle" value="${esc(g.detalle)}" placeholder="${g.clase==='nominas'?'Nómina':'Alquiler'}"><small class="fx-prev">Queda: <b>${esc(fijoDetalle(g,p.mes)||'—')}</b></small></td>
+    <td><select data-f="mes_detalle"><option value="actual" ${g.mes_detalle==='actual'?'selected':''}>Del gasto (${MESES[+p.mes.slice(5,7)-1].toLowerCase()})</option><option value="anterior" ${g.mes_detalle==='anterior'?'selected':''}>Anterior (${MESES[+p.sueldos.slice(5,7)-1].toLowerCase()})</option><option value="" ${!g.mes_detalle?'selected':''}>Ninguno</option></select></td>
+    <td>${g.clase==='nominas'?`<select data-f="empleado" class="fx-emp"><option value="">Todos (total)</option>${emps().map(e=>`<option value="${esc(e.id)}" ${g.empleado===e.id?'selected':''}>${esc(e.nombre)}${e.vigente?'':' (ya no trabaja)'}</option>`).join('')}${g.empleado&&!empDe(g.empleado)?`<option value="${esc(g.empleado)}" selected>(empleado sin sueldo este mes)</option>`:''}</select><span class="fx-nom">${impNom(g)!=null?eur(impNom(g)):'—'}<small>Sueldos de ${MESES[+p.sueldos.slice(5,7)-1].toLowerCase()}</small></span>`:`<input type="text" inputmode="decimal" data-f="importe" class="num" value="${typeof g.importe==='number'?fmt(g.importe):esc(g.importe||'')}" placeholder="0,00">`}</td>
     <td><input type="text" inputmode="numeric" data-f="dia" class="num" value="${g.dia||1}" maxlength="2"></td>
     ${['tipo','desde','hacia','estado'].map(k=>`<td><input type="text" data-f="${k}" list="fxl-${k}" value="${esc(g[k]||'')}"></td>`).join('')}
-    <td><button class="x" data-del="${i}" title="Quitar" aria-label="Quitar">✕</button>${g.ultimo_mes?`<small class="fx-ult" title="Último mes cargado">${mesNombre(g.ultimo_mes).replace(/ (\d{2})(\d{2})$/,' $2')}</small>`:''}</td></tr>`;
-  const pintar=()=>{ body.innerHTML=lista.length?lista.map(fila).join(''):'<tr><td colspan="9" class="fx-vacio">Todavía no hay gastos fijos. Agregá el alquiler, la gestoría, los seguros… y las nóminas.</td></tr>'; ov.querySelector('#fxNom').hidden=lista.some(g=>g.clase==='nominas'); };
+    <td><button class="x" data-del="${i}" title="Quitar" aria-label="Quitar">✕</button>${g.ultimo_mes?`<small class="fx-ult" title="Último mes cargado">${esc(MES3[+g.ultimo_mes.slice(5,7)-1].toLowerCase()+' '+g.ultimo_mes.slice(2,4))}</small>`:''}</td></tr>`;
+  const pintar=()=>{ body.innerHTML=lista.length?lista.map(fila).join(''):'<tr><td colspan="10" class="fx-vacio">Todavía no hay gastos fijos. Agregá el alquiler, la gestoría, los seguros… y las nóminas.</td></tr>'; };
   const leerForm=()=>{ for(const tr of body.querySelectorAll('tr[data-i]')){ const g=lista[+tr.dataset.i]; for(const el of tr.querySelectorAll('[data-f]')){ const f=el.dataset.f; g[f]=el.type==='checkbox'?el.checked:el.value.trim(); } } };
-  const nuevo=clase=>({clase,detalle:clase==='nominas'?'Nóminas {mes_anterior}':'',importe:null,dia:clase==='nominas'?5:1,tipo:'',desde:'',hacia:'',estado:'Pendiente',activo:true,ultimo_mes:null});
+  body.addEventListener('input',e=>{ const tr=e.target.closest('tr[data-i]'); if(!tr) return; leerForm(); const g=lista[+tr.dataset.i]; tr.querySelector('.fx-prev b').textContent=fijoDetalle(g,p.mes)||'—'; });
+  body.addEventListener('change',e=>{
+    if(e.target.dataset.f!=='empleado') return;
+    const tr=e.target.closest('tr[data-i]'), g=lista[+tr.dataset.i], antes=g._det||'';
+    const viejo=g.detalle; leerForm();
+    if(!viejo||viejo===antes||/^N[oó]minas?\b/i.test(viejo)) g.detalle=detAuto(g);
+    g._det=detAuto(g); pintar();
+  });
   body.addEventListener('click',e=>{ const b=e.target.closest('[data-del]'); if(!b) return; leerForm(); const g=lista.splice(+b.dataset.del,1)[0]; if(g.id) borrados.push(g.id); pintar(); });
-  ov.querySelector('#fxAdd').onclick=()=>{ leerForm(); lista.push(nuevo('fijo')); pintar(); body.querySelector('tr:last-child [data-f="detalle"]').focus(); };
-  ov.querySelector('#fxNom').onclick=()=>{ leerForm(); lista.push(nuevo('nominas')); pintar(); };
+  const nuevo=(clase,empleado)=>{ const g={clase,detalle:'',mes_detalle:clase==='nominas'?'anterior':'actual',empleado:empleado||'',importe:null,dia:clase==='nominas'?5:1,tipo:'',desde:'',hacia:'',estado:'Pendiente',activo:true,ultimo_mes:null}; if(clase==='nominas'){ g.detalle=detAuto(g); g._det=g.detalle; } return g; };
+  ov.querySelector('#fxAdd').onclick=()=>{ leerForm(); pick.hidden=true; lista.push(nuevo('fijo')); pintar(); body.querySelector('tr:last-child [data-f="detalle"]').focus(); };
+  ov.querySelector('#fxNom').onclick=()=>{
+    leerForm();
+    if(!pick.hidden){ pick.hidden=true; return; }
+    const ya=new Set(lista.filter(g=>g.clase==='nominas').map(g=>g.empleado||'*'));
+    const vis=emps().filter(e=>e.vigente||e.total>0);
+    pick.innerHTML=`<div class="fx-pick-t">Empleados de Personal (sueldo de ${mesNombre(p.sueldos)}):</div>
+      ${vis.length?vis.map(e=>`<label class="chk"><input type="checkbox" value="${esc(e.id)}" ${ya.has(e.id)?'disabled':'checked'}> ${esc(e.nombre)} <span class="fx-pick-imp">${eur(e.total)}</span>${ya.has(e.id)?' <small>(ya está)</small>':''}</label>`).join(''):'<p>No hay empleados con sueldo cargado en Personal → Sueldos.</p>'}
+      <label class="chk fx-pick-tot"><input type="checkbox" value="*" ${ya.has('*')?'disabled':''}> Una sola fila con el total de todos <span class="fx-pick-imp">${nom?eur(nom.total):'—'}</span></label>
+      <div class="fx-add"><button class="btn primary" id="fxPickOk" type="button">Agregar</button><button class="btn" id="fxPickNo" type="button">Cancelar</button></div>`;
+    pick.hidden=false;
+    pick.querySelector('#fxPickNo').onclick=()=>{ pick.hidden=true; };
+    pick.querySelector('#fxPickOk').onclick=()=>{ for(const c of pick.querySelectorAll('input:checked:not(:disabled)')) lista.push(nuevo('nominas',c.value==='*'?'':c.value)); pick.hidden=true; pintar(); };
+  };
   ov.querySelector('#fxCancel').onclick=cerrarModal;
   const guardar=async()=>{
     leerForm();
@@ -3695,12 +3750,22 @@ function abrirFijos(){
   };
   ov.querySelector('#fxYa').onclick=async()=>{
     const b=ov.querySelector('#fxYa'); b.disabled=true; M.className='msg'; M.textContent=`Cargando los de ${mesNombre(p.mes)}…`;
-    try{ await guardar(); const r=await generarFijos(true); const n=r?(r.creados||[]).length:0; if(n) cerrarModal(); else { M.textContent=`No había nada para cargar en ${mesNombre(p.mes)}: ya estaban cargados${lista.some(g=>g.clase==='nominas')&&!nom?' (las nóminas necesitan un total en Sueldos)':''}.`; b.disabled=false; } }
+    try{ await guardar(); const r=await generarFijos(true); const n=r?(r.creados||[]).length:0; if(n) cerrarModal(); else { M.textContent=`No había nada nuevo para cargar en ${mesNombre(p.mes)}: ya estaban cargados. Para rehacerlos con los cambios usá «Volver a cargar».`; b.disabled=false; } }
     catch(e){ M.className='msg bad'; M.textContent=errMsg(e); b.disabled=false; }
   };
+  ov.querySelector('#fxRehacer').onclick=async()=>{
+    if(!confirm(`Se borran las filas de gastos fijos de ${mesNombre(p.mes)} que no están pagadas, no tienen factura y no les cambiaste el importe a mano, y se vuelven a cargar con esta lista.\n\n¿Seguimos?`)) return;
+    const b=ov.querySelector('#fxRehacer'); b.disabled=true; M.className='msg'; M.textContent=`Volviendo a cargar ${mesNombre(p.mes)}…`;
+    try{
+      await guardar(); const x=await db.fijosRehacer(p.mes); const r=await generarFijos(true); const n=r?(r.creados||[]).length:0;
+      cerrarModal(); toast(`${MESES[+p.mes.slice(5,7)-1]} ${p.mes.slice(0,4)}: ${pl(x.borrados,'fila borrada','filas borradas')} y ${pl(n,'cargada de nuevo','cargadas de nuevo')}${x.quedan?` · ${pl(x.quedan,'quedó como estaba','quedaron como estaban')} (pagada, con factura o cambiada a mano)`:''}`,null,null,9000);
+      if(!n) await cargar(true);
+    }
+    catch(e){ M.className='msg bad'; M.textContent=/fijos_rehacer|schema cache/i.test(errMsg(e))?'Falta correr la parte 41 del schema en Supabase.':errMsg(e); b.disabled=false; }
+  };
   (async()=>{
-    try{ nom=await nominasDe(p.sueldos); lista=await db.fijosList(); pintar(); }
-    catch(e){ if(/gastos_fijos|schema cache/i.test(errMsg(e))){ hayFijos=false; cerrarModal(); abrirFijos(); return; } body.innerHTML=`<tr><td colspan="9" class="fx-vacio bad">No se pudo cargar: ${esc(errMsg(e))}</td></tr>`; }
+    try{ nom=await nominasDe(p.sueldos); lista=await db.fijosList(); for(const g of lista){ g.mes_detalle=g.mes_detalle||''; g.empleado=g.empleado||''; if(g.clase==='nominas') g._det=detAuto(g); } pintar(); }
+    catch(e){ if(/gastos_fijos|schema cache/i.test(errMsg(e))){ hayFijos=false; cerrarModal(); abrirFijos(); return; } body.innerHTML=`<tr><td colspan="10" class="fx-vacio bad">No se pudo cargar: ${esc(errMsg(e))}</td></tr>`; }
   })();
 }
 $('btnFijos').onclick=abrirFijos;

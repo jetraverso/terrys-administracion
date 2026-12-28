@@ -5682,3 +5682,145 @@ revoke all on function public.fijos_generar(text, text, numeric, boolean) from p
 grant execute on function public.fijos_generar(text, text, numeric, boolean) to authenticated;
 
 notify pgrst, 'reload schema';
+
+-- =====================================================================
+-- PARTE 41 · Gastos fijos: mes en el detalle y nóminas por empleado
+-- ---------------------------------------------------------------------
+-- gastos_fijos.mes_detalle: qué mes se agrega solo al final del detalle.
+--   'actual'   → el mes del gasto      («Alquiler» → «Alquiler enero 2027»)
+--   'anterior' → el mes anterior        («Nómina Agustín» → «Nómina Agustín diciembre 2026»)
+--   ''         → ninguno. Si el detalle tiene {mes} o {mes_anterior}, se usa eso.
+-- gastos_fijos.empleado: id del empleado de Personal (vacío = total de todos).
+-- fijos_generar ahora recibe las nóminas como jsonb:
+--   {"total": 2650.5, "emp": {"e1": 1400, "e2": 1250.5}}
+-- fijos_rehacer(empresa, mes): borra las filas de gastos fijos de ese mes que
+--   no están pagadas, no tienen factura y siguen con el importe automático
+--   (o no son nóminas), y deja que se vuelvan a cargar.
+-- =====================================================================
+
+alter table public.gastos_fijos add column if not exists mes_detalle text not null default '';
+alter table public.gastos_fijos add column if not exists empleado text;
+update public.gastos_fijos set mes_detalle = case when clase = 'nominas' then 'anterior' else 'actual' end
+ where mes_detalle = '' and detalle !~ '\{mes(_anterior)?\}';
+
+drop function if exists public.fijos_generar(text, text, numeric, boolean);
+
+create or replace function public._fijo_detalle(g public.gastos_fijos, p_mes text)
+returns text language plpgsql stable as $$
+declare
+  v_ant text := to_char((p_mes || '-01')::date - 1, 'YYYY-MM');
+  d text := btrim(g.detalle);
+begin
+  if d ~ '\{mes(_anterior)?\}' then
+    return replace(replace(d, '{mes_anterior}', public._mes_nombre(v_ant)), '{mes}', public._mes_nombre(p_mes));
+  end if;
+  return btrim(d || case g.mes_detalle when 'actual' then ' ' || public._mes_nombre(p_mes)
+                                       when 'anterior' then ' ' || public._mes_nombre(v_ant) else '' end);
+end;
+$$;
+
+create or replace function public._fijo_importe(g public.gastos_fijos, p_nominas jsonb)
+returns numeric language sql immutable as $$
+  select case when g.clase <> 'nominas' then g.importe
+              when nullif(g.empleado, '') is null then round((p_nominas ->> 'total')::numeric, 2)
+              else round((p_nominas -> 'emp' ->> g.empleado)::numeric, 2) end
+$$;
+
+create or replace function public.fijos_generar(p_empresa text, p_mes text, p_nominas jsonb default null, p_solo_actualizar boolean default false)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_ini  date;
+  v_fin  int;
+  v_imp  numeric(12,2);
+  v_crea jsonb := '[]'::jsonb;
+  v_act  jsonb := '[]'::jsonb;
+  v_id   bigint;
+  g      public.gastos_fijos%rowtype;
+  m      record;
+begin
+  if not public.es_admin() then
+    raise exception 'sin permiso' using errcode = '42501';
+  end if;
+  if p_mes !~ '^\d{4}-(0[1-9]|1[0-2])$' then
+    raise exception 'mes inválido' using errcode = '22023';
+  end if;
+  v_ini := (p_mes || '-01')::date;
+  v_fin := extract(day from (v_ini + interval '1 month' - interval '1 day'))::int;
+
+  -- nóminas ya cargadas de ese mes: al día con Sueldos (si nadie cambió el importe ni la pagó)
+  if p_nominas is not null then
+    for m in
+      select mv.id, mv.detalle, mv.egreso, public._fijo_importe(gf, p_nominas) as nuevo
+        from public.movimientos mv join public.gastos_fijos gf on gf.id = mv.fijo_id
+       where mv.empresa = p_empresa and mv.fijo_mes = p_mes and gf.clase = 'nominas'
+         and not mv.pagado and mv.egreso = mv.fijo_auto
+    loop
+      continue when m.nuevo is null or m.nuevo <= 0 or m.nuevo = m.egreso;
+      update public.movimientos set egreso = m.nuevo, fijo_auto = m.nuevo where id = m.id;
+      v_act := v_act || jsonb_build_object('id', m.id, 'detalle', m.detalle, 'antes', m.egreso, 'ahora', m.nuevo);
+    end loop;
+  end if;
+
+  if not p_solo_actualizar then
+    for g in
+      select * from public.gastos_fijos
+       where empresa = p_empresa and activo and (ultimo_mes is null or ultimo_mes < p_mes)
+       order by orden nulls last, id
+       for update skip locked
+    loop
+      v_imp := public._fijo_importe(g, coalesce(p_nominas, '{}'::jsonb));
+      continue when v_imp is null or v_imp <= 0;   -- sin importe (o sin sueldos): queda para la próxima
+      insert into public.movimientos (empresa, fecha, egreso, detalle, tipo, desde, hacia, estado, comentarios, fijo_id, fijo_mes, fijo_auto)
+      values (p_empresa, v_ini + (least(g.dia, v_fin) - 1), v_imp, public._fijo_detalle(g, p_mes),
+              g.tipo, g.desde, g.hacia, g.estado, g.comentarios, g.id, p_mes, v_imp)
+      returning id into v_id;
+      update public.gastos_fijos set ultimo_mes = p_mes where id = g.id;
+      v_crea := v_crea || jsonb_build_object('id', v_id, 'detalle', g.detalle, 'importe', v_imp);
+    end loop;
+  end if;
+
+  return jsonb_build_object('mes', p_mes, 'creados', v_crea, 'actualizados', v_act);
+end;
+$$;
+revoke all on function public.fijos_generar(text, text, jsonb, boolean) from public;
+grant execute on function public.fijos_generar(text, text, jsonb, boolean) to authenticated;
+
+create or replace function public.fijos_rehacer(p_empresa text, p_mes text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_borr int; v_quedan int;
+begin
+  if not public.es_admin() then
+    raise exception 'sin permiso' using errcode = '42501';
+  end if;
+  if p_mes !~ '^\d{4}-(0[1-9]|1[0-2])$' then
+    raise exception 'mes inválido' using errcode = '22023';
+  end if;
+  with b as (
+    delete from public.movimientos mv
+     where mv.empresa = p_empresa and mv.fijo_mes = p_mes and mv.fijo_id is not null
+       and not mv.pagado and mv.archivo is null
+       and coalesce(mv.informacion, '') !~ 'https?://'
+       and (mv.egreso = mv.fijo_auto)
+    returning 1)
+  select count(*) into v_borr from b;
+  select count(*) into v_quedan from public.movimientos where empresa = p_empresa and fijo_mes = p_mes and fijo_id is not null;
+  -- los gastos que ya no tienen fila ese mes se vuelven a cargar
+  update public.gastos_fijos gf set ultimo_mes = to_char((p_mes || '-01')::date - 1, 'YYYY-MM')
+   where gf.empresa = p_empresa and gf.ultimo_mes >= p_mes
+     and not exists (select 1 from public.movimientos mv where mv.fijo_id = gf.id and mv.fijo_mes = p_mes);
+  return jsonb_build_object('borrados', v_borr, 'quedan', v_quedan);
+end;
+$$;
+revoke all on function public.fijos_rehacer(text, text) from public;
+grant execute on function public.fijos_rehacer(text, text) to authenticated;
+
+notify pgrst, 'reload schema';

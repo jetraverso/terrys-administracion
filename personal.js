@@ -1147,8 +1147,9 @@ async function totalSueldos(c,key){
     else { const all=lsLoad(); config=mergeConfig(all.config||{}); for(const k in meses) delete meses[k]; for(const k in (all.meses||{})) meses[k]=cleanMes(all.meses[k]); }
   }
   const [y,m]=key.split('-').map(Number), dias=diasMes(new Date(y,m-1,1));
-  const emps=empPeriodo(dias,key), total=emps.reduce((a,e)=>a+calcPago(e,dias,key).total,0);
-  return {total:Math.round(total*100)/100, personas:emps.length};
+  const r2=n=>Math.round(n*100)/100;
+  const emps=empPeriodo(dias,key).map(e=>({id:e.id,nombre:e.nombre.trim(),total:r2(calcPago(e,dias,key).total),vigente:vigente(e)}));
+  return {total:r2(emps.reduce((a,e)=>a+e.total,0)), personas:emps.length, emps};
 }
 window.Personal={montar,mostrar,contarPendientes,totalSueldos,ir:v=>{ if(R) irVista(v); else { try{ localStorage.setItem('hr-vista',v); }catch(_){} vista=v; } }};
 })();
