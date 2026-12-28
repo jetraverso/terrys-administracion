@@ -5558,3 +5558,127 @@ end;
 $$;
 revoke execute on function public.chequeos_pedido_estado(bigint, text) from public, anon;
 grant  execute on function public.chequeos_pedido_estado(bigint, text) to authenticated;
+
+-- =====================================================================
+-- PARTE 40 · Compras: gastos fijos que se cargan solos el mes siguiente
+-- ---------------------------------------------------------------------
+-- gastos_fijos: la lista (alquiler, gestoría, seguros… y las nóminas).
+--   clase 'fijo'    → importe fijo.
+--   clase 'nominas' → el importe sale del total de Personal → Sueldos del
+--                     mes anterior (lo calcula la página y lo manda).
+--   En el detalle, {mes} se cambia por el mes del gasto y {mes_anterior}
+--   por el anterior («Nóminas {mes_anterior}» → «Nóminas diciembre 2026»).
+--   ultimo_mes: último mes ya cargado ('AAAA-MM'); si se borra la fila de
+--   Compras no se vuelve a crear.
+-- movimientos.fijo_id / fijo_mes: de qué gasto fijo y mes salió la fila.
+-- movimientos.fijo_auto: último importe puesto solo. Mientras la fila de
+--   nóminas siga con ese importe y sin pagar, se actualiza con el total de
+--   Sueldos (si se cambia a mano o se paga, ya no se toca).
+-- fijos_generar(empresa, mes, nominas, solo_actualizar): la llama la página
+--   del admin desde 5 días antes de fin de mes para el mes siguiente.
+-- =====================================================================
+
+create table if not exists public.gastos_fijos (
+  id          bigint generated always as identity primary key,
+  empresa     text not null default 'terrys-burgers-sl',
+  clase       text not null default 'fijo' check (clase in ('fijo', 'nominas')),
+  detalle     text not null default '',
+  importe     numeric(12,2),
+  dia         integer not null default 1 check (dia between 1 and 31),
+  tipo        text not null default '',
+  desde       text not null default '',
+  hacia       text not null default '',
+  estado      text not null default 'Pendiente',
+  comentarios text not null default '',
+  activo      boolean not null default true,
+  orden       integer,
+  ultimo_mes  text,
+  creado      timestamptz not null default now(),
+  actualizado timestamptz not null default now()
+);
+alter table public.gastos_fijos enable row level security;
+revoke all on public.gastos_fijos from anon, authenticated;
+grant select, insert, update, delete on public.gastos_fijos to authenticated;
+drop policy if exists gastos_fijos_admin on public.gastos_fijos;
+create policy gastos_fijos_admin on public.gastos_fijos for all to authenticated
+  using (public.es_admin()) with check (public.es_admin());
+
+alter table public.movimientos add column if not exists fijo_id bigint;
+alter table public.movimientos add column if not exists fijo_mes text;
+alter table public.movimientos add column if not exists fijo_auto numeric(12,2);
+
+create or replace function public._mes_nombre(p_mes text)
+returns text language sql immutable as $$
+  select (array['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre'])
+         [substr(p_mes, 6, 2)::int] || ' ' || substr(p_mes, 1, 4)
+$$;
+
+create or replace function public.fijos_generar(p_empresa text, p_mes text, p_nominas numeric default null, p_solo_actualizar boolean default false)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_ini   date;
+  v_ant   text;
+  v_fin   int;
+  v_imp   numeric(12,2);
+  v_nom   numeric(12,2) := round(p_nominas, 2);
+  v_crea  jsonb := '[]'::jsonb;
+  v_act   jsonb := '[]'::jsonb;
+  v_id    bigint;
+  g       public.gastos_fijos%rowtype;
+  m       public.movimientos%rowtype;
+begin
+  if not public.es_admin() then
+    raise exception 'sin permiso' using errcode = '42501';
+  end if;
+  if p_mes !~ '^\d{4}-(0[1-9]|1[0-2])$' then
+    raise exception 'mes inválido' using errcode = '22023';
+  end if;
+  v_ini := (p_mes || '-01')::date;
+  v_ant := to_char(v_ini - 1, 'YYYY-MM');
+  v_fin := extract(day from (v_ini + interval '1 month' - interval '1 day'))::int;
+
+  -- nóminas ya cargadas de ese mes: se ponen al día con el total de Sueldos
+  if v_nom is not null and v_nom > 0 then
+    for m in
+      select mv.* from public.movimientos mv join public.gastos_fijos gf on gf.id = mv.fijo_id
+       where mv.empresa = p_empresa and mv.fijo_mes = p_mes and gf.clase = 'nominas'
+         and not mv.pagado and mv.egreso = mv.fijo_auto and mv.egreso <> v_nom
+       for update of mv
+    loop
+      update public.movimientos set egreso = v_nom, fijo_auto = v_nom where id = m.id;
+      v_act := v_act || jsonb_build_object('id', m.id, 'detalle', m.detalle, 'antes', m.egreso, 'ahora', v_nom);
+    end loop;
+  end if;
+
+  if p_solo_actualizar then
+    return jsonb_build_object('mes', p_mes, 'creados', v_crea, 'actualizados', v_act);
+  end if;
+
+  for g in
+    select * from public.gastos_fijos
+     where empresa = p_empresa and activo and (ultimo_mes is null or ultimo_mes < p_mes)
+     order by orden nulls last, id
+     for update skip locked
+  loop
+    v_imp := case when g.clase = 'nominas' then v_nom else g.importe end;
+    continue when v_imp is null or v_imp <= 0;   -- sin importe (o sin sueldos): queda para la próxima
+    insert into public.movimientos (empresa, fecha, egreso, detalle, tipo, desde, hacia, estado, comentarios, fijo_id, fijo_mes, fijo_auto)
+    values (p_empresa, v_ini + (least(g.dia, v_fin) - 1), v_imp,
+            replace(replace(g.detalle, '{mes_anterior}', public._mes_nombre(v_ant)), '{mes}', public._mes_nombre(p_mes)),
+            g.tipo, g.desde, g.hacia, g.estado, g.comentarios, g.id, p_mes, v_imp)
+    returning id into v_id;
+    update public.gastos_fijos set ultimo_mes = p_mes where id = g.id;
+    v_crea := v_crea || jsonb_build_object('id', v_id, 'detalle', g.detalle, 'importe', v_imp);
+  end loop;
+
+  return jsonb_build_object('mes', p_mes, 'creados', v_crea, 'actualizados', v_act);
+end;
+$$;
+revoke all on function public.fijos_generar(text, text, numeric, boolean) from public;
+grant execute on function public.fijos_generar(text, text, numeric, boolean) to authenticated;
+
+notify pgrst, 'reload schema';

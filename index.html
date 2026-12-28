@@ -585,6 +585,28 @@ button.wcal-d{cursor:pointer} button.wcal-d:hover{filter:brightness(1.18)}
 .sheet tr.rev td.c-det textarea{padding-right:84px}
 .sheet tr.rev .tag{position:absolute;right:5px;top:7px;font-size:10px;letter-spacing:.06em;text-transform:uppercase;font-weight:700;padding:3px 8px;border-radius:5px;border:0;background:var(--warn);color:#1a1400;cursor:pointer}
 .sheet tr.rev .tag:hover{filter:brightness(1.12)}
+.sheet tr.fijo td.c-det{position:relative}
+.sheet tr.fijo td.c-det textarea{padding-right:44px}
+.sheet tr.fijo .tag{position:absolute;right:6px;top:9px;font-size:9.5px;letter-spacing:.1em;text-transform:uppercase;font-weight:700;padding:1px 6px;border-radius:4px;background:var(--accent-soft);color:var(--accent-ink);pointer-events:none}
+.modal.lg{max-width:1080px}
+.modal .fx-wrap{overflow-x:auto;margin-top:10px;border:1px solid var(--line);border-radius:10px}
+.modal table.fx{width:100%;border-collapse:collapse;min-width:860px;font-size:14px}
+.modal .fx th{text-align:left;font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);font-weight:600;padding:8px 6px;border-bottom:1px solid var(--line)}
+.modal .fx td{padding:4px 4px;border-bottom:1px solid var(--line);vertical-align:middle}
+.modal .fx tr:last-child td{border-bottom:0}
+.modal .fx input[type=text]{width:100%;padding:7px 8px;border:1px solid var(--line-2);border-radius:7px;background:var(--paper);color:inherit;font:inherit;min-width:0}
+.modal .fx input[data-f=detalle]{min-width:170px}
+.modal .fx input[data-f=importe]{width:96px;text-align:right}
+.modal .fx input[data-f=dia]{width:44px;text-align:center}
+.modal .fx input[type=checkbox]{width:17px;height:17px;accent-color:var(--brand)}
+.modal .fx .fx-nom{display:inline-block;font-weight:700;white-space:nowrap;color:var(--accent-ink)}
+.modal .fx .fx-nom small,.modal .fx .fx-ult{display:block;font-size:11px;font-weight:500;color:var(--muted);white-space:nowrap}
+.modal .fx .x{background:none;border:0;color:var(--muted);font-size:15px;padding:4px 6px}
+.modal .fx .x:hover{color:var(--danger)}
+.modal .fx .fx-vacio{padding:18px;text-align:center;color:var(--muted)}
+.modal .fx .fx-vacio.bad{color:var(--danger)}
+.modal .fx-add{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
+.modal code{font-size:12.5px;background:var(--surface-2);padding:1px 5px;border-radius:4px}
 .aviso-doble button{margin-left:6px}
 .aviso-doble.info{background:var(--accent-soft);color:var(--accent-ink)}
 .aviso-doble.ok{background:var(--ok-soft);color:var(--ok)}
@@ -730,6 +752,7 @@ button.wcal-d{cursor:pointer} button.wcal-d:hover{filter:brightness(1.18)}
           <option value="sinventas">Ocultar ventas</option>
           <option value="porrevisar">Por revisar</option>
         </select>
+        <button class="btn" id="btnFijos" title="Gastos que se repiten cada mes (alquiler, nóminas…): se cargan solos el mes siguiente">Gastos fijos</button>
         <button class="btn" id="btnPegar">Pegar desde Sheet</button>
         <button class="btn" id="btnCsv">Exportar CSV</button>
         <button class="btn" id="btnCopia" title="Baja un archivo con todos los movimientos de todos los años">Copia completa</button>
@@ -764,6 +787,7 @@ button.wcal-d{cursor:pointer} button.wcal-d:hover{filter:brightness(1.18)}
         <li>Tipo, Desde, Hacia y Estado recuerdan lo que ya cargaste en esa misma columna: flechas para elegir, Enter o Tab para aceptar.</li>
         <li>Información: escribí el texto y ponele el link de la factura con el botón de la cadenita o Ctrl/Cmd + K (o pegá el link directo y queda como FACTURA). Al tener link, Facturas se tilda sola.</li>
         <li>Las filas azuladas con la etiqueta Ágora son las ventas de cada día, cargadas solas desde el TPV: no se editan ni se borran (si el día se vuelve a subir, se actualizan). Con el filtro "Ocultar ventas" desaparecen de la vista.</li>
+        <li>"Gastos fijos": la lista de lo que se paga todos los meses (alquiler, gestoría, seguros…) y las nóminas. Desde 5 días antes de fin de mes se cargan solos para el mes siguiente; las nóminas con el total de Personal → Sueldos del mes que termina. Esas filas llevan la etiqueta Fijo y se editan o borran como cualquier otra (si borrás una, no vuelve).</li>
         <li>"Exportar para la gestora": baja un Excel del período que elijas con la hoja Compras (esta planilla, con links a las facturas y colores) y la hoja Ventas (el informe diario de Ágora por tipo de IVA), más un resumen por mes. Las filas por revisar van marcadas en amarillo: conviene aprobarlas antes de enviarlo.</li>
         <li>"Actualizar facturas" le pide a Claude que revise la carpeta de Drive del mes que estás viendo (o de todo el año en la vista anual) y cargue las nuevas. Lo atiende la Mac de Juan con la app de Claude abierta; tarda unos minutos y la página avisa cuando termina.</li>
         <li>Las filas amarillentas con el botón "Aprobar ✓" son facturas leídas solas desde la carpeta de Drive: revisalas contra el original (link en Información), corregí lo que haga falta y aprobalas. Filtro "Por revisar" para verlas juntas.</li>
@@ -780,7 +804,7 @@ button.wcal-d{cursor:pointer} button.wcal-d:hover{filter:brightness(1.18)}
 <div id="toastHost"></div>
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-<script src="personal.js?v=4"></script>
+<script src="personal.js?v=5"></script>
 <script>
 /* ============================================================
    CONEXIÓN — pegá acá los datos de tu proyecto de Supabase
@@ -790,7 +814,7 @@ button.wcal-d{cursor:pointer} button.wcal-d:hover{filter:brightness(1.18)}
 const SUPABASE_URL='https://cgkpklimplpedgxbgzvu.supabase.co';
 const SUPABASE_KEY='sb_publishable_yG1hrdoynoxBBYh9LX7QpA_we_bb_qC';
 
-const VERSION='3.43';
+const VERSION='3.44';
 
 /* Solapas. Para sumar otra sociedad con la misma planilla, agregá una línea
    con otro "empresa". Las solapas de otro tipo se agregan más adelante. */
@@ -921,10 +945,11 @@ const db=SB?{
   async list(empresa,y){
     const out=[]; const paso=1000;
     for(let desde=0;;desde+=paso){
-      const {data,error}=await sbc.from('movimientos').select('id,origen,archivo,revisar,'+(hayOrden?'orden,':'')+FIELDS.join(','))
+      const {data,error}=await sbc.from('movimientos').select('id,origen,archivo,revisar,'+(hayOrden?'orden,':'')+(hayFijos?'fijo_id,':'')+FIELDS.join(','))
         .eq('empresa',empresa).gte('fecha',`${y}-01-01`).lte('fecha',`${y}-12-31`)
         .order('fecha').order('id').range(desde,desde+paso-1);
       if(error&&hayOrden&&/orden/.test(error.message||'')){ hayOrden=false; return this.list(empresa,y); }
+      if(error&&hayFijos&&/fijo_id/.test(error.message||'')){ hayFijos=false; return this.list(empresa,y); }
       if(error) throw error;
       out.push(...data);
       if(data.length<paso) break;
@@ -969,6 +994,14 @@ const db=SB?{
   async update(id,patch){ const {error}=await sbc.from('movimientos').update(aDb(patch)).eq('id',id); if(error) throw error; },
   async ordenar(ids){ const {error}=await sbc.rpc('mov_ordenar',{p_ids:ids}); if(error) throw error; },
   async remove(id){ const {error}=await sbc.from('movimientos').delete().eq('id',id); if(error) throw error; },
+  async fijosList(){ const {data,error}=await sbc.from('gastos_fijos').select('*').eq('empresa',tab.empresa).order('orden',{nullsFirst:false}).order('id'); if(error) throw error; return data; },
+  async fijoGuardar(g){
+    const v={empresa:tab.empresa,clase:g.clase,detalle:g.detalle,importe:g.importe,dia:g.dia,tipo:g.tipo||'',desde:g.desde||'',hacia:g.hacia||'',estado:g.estado||'',activo:g.activo!==false,orden:g.orden,actualizado:new Date().toISOString()};
+    if(g.id){ const {error}=await sbc.from('gastos_fijos').update(v).eq('id',g.id); if(error) throw error; return g.id; }
+    v.ultimo_mes=g.ultimo_mes||null; const {data,error}=await sbc.from('gastos_fijos').insert(v).select('id').single(); if(error) throw error; return data.id;
+  },
+  async fijoBorrar(id){ const {error}=await sbc.from('gastos_fijos').delete().eq('id',id); if(error) throw error; },
+  async fijosGenerar(mes,nom,solo){ const {data,error}=await sbc.rpc('fijos_generar',{p_empresa:tab.empresa,p_mes:mes,p_nominas:nom,p_solo_actualizar:!!solo}); if(error) throw error; return data; },
 }:(()=>{
   const key=e=>'terrys_admin_demo_'+e;
   const leer=e=>{ try{ return JSON.parse(localStorage.getItem(key(e))||'[]'); }catch(_){ return []; } };
@@ -985,6 +1018,21 @@ const db=SB?{
     async update(id,patch){ const l=leer(tab.empresa); const o=l.find(x=>x.id===id); if(o) Object.assign(o,aDb(patch)); grabar(tab.empresa,l); },
     async remove(id){ grabar(tab.empresa,leer(tab.empresa).filter(x=>x.id!==id)); },
     async ordenar(ids){ const l=leer(tab.empresa); ids.forEach((id,i)=>{ const o=l.find(x=>x.id===id); if(o) o.orden=i+1; }); grabar(tab.empresa,l); },
+    // gastos fijos: misma lógica que fijos_generar() de la parte 40
+    async fijosList(){ return leer('fijos_'+tab.empresa).sort((a,b)=>(a.orden||1e9)-(b.orden||1e9)||a.id-b.id); },
+    async fijoGuardar(g){ const F=leer('fijos_'+tab.empresa); let o=g.id&&F.find(x=>x.id===g.id); if(!o){ o={id:nuevoId(),ultimo_mes:g.ultimo_mes||null}; F.push(o); } Object.assign(o,{clase:g.clase,detalle:g.detalle,importe:g.importe,dia:g.dia,tipo:g.tipo||'',desde:g.desde||'',hacia:g.hacia||'',estado:g.estado||'',activo:g.activo!==false,orden:g.orden}); grabar('fijos_'+tab.empresa,F); return o.id; },
+    async fijoBorrar(id){ grabar('fijos_'+tab.empresa,leer('fijos_'+tab.empresa).filter(x=>x.id!==id)); },
+    async fijosGenerar(mes,nom,solo){
+      const l=leer(tab.empresa), F=leer('fijos_'+tab.empresa), y=+mes.slice(0,4), m=+mes.slice(5,7), fin=new Date(y,m,0).getDate();
+      const ant=m===1?`${y-1}-12`:`${y}-${pad(m-1)}`, nomb=k=>`${MESES[+k.slice(5,7)-1].toLowerCase()} ${k.slice(0,4)}`, crea=[], act=[];
+      if(nom>0) for(const r of l){ const g=F.find(x=>x.id===r.fijo_id); if(g&&g.clase==='nominas'&&r.fijo_mes===mes&&!r.pagado&&r.egreso===r.fijo_auto&&r.egreso!==nom){ act.push({id:r.id,detalle:r.detalle,antes:r.egreso,ahora:nom}); r.egreso=nom; r.fijo_auto=nom; } }
+      if(!solo) for(const g of F.filter(g=>g.activo!==false&&(!g.ultimo_mes||g.ultimo_mes<mes)).sort((a,b)=>(a.orden||1e9)-(b.orden||1e9)||a.id-b.id)){
+        const imp=g.clase==='nominas'?nom:g.importe; if(!(imp>0)) continue;
+        const o={id:nuevoId(),fecha:`${mes}-${pad(Math.min(g.dia,fin))}`,ingreso:null,egreso:imp,detalle:g.detalle.split('{mes_anterior}').join(nomb(ant)).split('{mes}').join(nomb(mes)),tipo:g.tipo,desde:g.desde,hacia:g.hacia,estado:g.estado,informacion:'',factura:'',pagado:false,clara:false,comentarios:'',fijo_id:g.id,fijo_mes:mes,fijo_auto:imp};
+        l.push(o); g.ultimo_mes=mes; crea.push({id:o.id,detalle:g.detalle,importe:imp});
+      }
+      grabar(tab.empresa,l); grabar('fijos_'+tab.empresa,F); return {mes,creados:crea,actualizados:act};
+    },
   };
 })();
 const errMsg=e=>(e&&(e.message||e.error_description))||String(e);
@@ -1041,6 +1089,7 @@ async function abrirApp(u){
   // horarios.terrysburgers.com → «Administración» abre directo la solapa Personal
   if(/[?&]personal(=|&|$)/.test(location.search)){ vista='personal'; try{ history.replaceState(null,'',location.pathname+location.hash); }catch(_){} }
   renderTabs(); aplicarVista(); pintarCopia(); await cargar(); vigilarPedido(); contarPendientesWeb();
+  generarFijos().catch(e=>toast('No se pudieron cargar los gastos fijos: '+errMsg(e)));
   if(lugar&&lugar.y>0) volverAltura(lugar.y);
   if(recuperando&&SB){ recuperando=false; $('btnPass').click(); }
 }
@@ -2798,7 +2847,8 @@ function crearTr(r){
     tr.innerHTML=asaTd(r)+COLS.map(c=>{ let h=celda(c,r); if(c.k==='detalle') h=h.replace('<td>','<td class="c-det">').replace('</td>','<button type="button" class="tag" data-act="ok" tabindex="-1" title="Leída de la factura en Drive. Comparala con el original (link en Información), corregí lo que haga falta y tocá acá para aprobarla.">Aprobar ✓</button></td>'); return h; }).join('')+`<td class="c-act">${acciones()}</td>`;
     trRow.set(tr,r); return tr;
   }
-  tr.innerHTML=asaTd(r)+COLS.map(c=>celda(c,r)).join('')+`<td class="c-act">${r.id?acciones():''}</td>`;
+  if(r.fijo_id) tr.className='fijo';
+  tr.innerHTML=asaTd(r)+COLS.map(c=>{ let h=celda(c,r); if(r.fijo_id&&c.k==='detalle') h=h.replace('<td>','<td class="c-det">').replace('</td>','<span class="tag" title="Cargada sola desde Gastos fijos">Fijo</span></td>'); return h; }).join('')+`<td class="c-act">${r.id?acciones():''}</td>`;
   trRow.set(tr,r);
   return tr;
 }
@@ -3167,7 +3217,7 @@ $('tbody').addEventListener('click',async e=>{
       await (tr._q||Promise.resolve()); await db.remove(r.id);
       rows=rows.filter(x=>x!==r); tr.remove(); setSync('ok'); recalc();
       toast('Fila borrada','Deshacer',async()=>{
-        try{ const copia={...r}; delete copia.id; delete copia._pend; const s=await db.insert(copia); copia.id=s.id; rows.push(copia); renderTabla(); recalc(); }
+        try{ const copia={...r}; delete copia.id; delete copia._pend; delete copia.fijo_id; const s=await db.insert(copia); copia.id=s.id; rows.push(copia); renderTabla(); recalc(); }
         catch(err){ toast('No se pudo deshacer: '+errMsg(err)); }
       });
     }catch(err){ setSync('error'); toast('No se pudo borrar: '+errMsg(err)); }
@@ -3176,7 +3226,7 @@ $('tbody').addEventListener('click',async e=>{
     setSync('guardando');
     try{
       const li=linkPartes(r.informacion);
-      const copia={...r,orden:null,pagado:false,clara:false,factura:false,informacion:li.url?(li.txt==='FACTURA'?'':li.txt):r.informacion}; delete copia.id; delete copia._pend;
+      const copia={...r,orden:null,pagado:false,clara:false,factura:false,informacion:li.url?(li.txt==='FACTURA'?'':li.txt):r.informacion}; delete copia.id; delete copia._pend; delete copia.fijo_id;
       const s=await db.insert(copia); copia.id=s.id; rows.push(copia); setSync('ok');
       renderTabla(); recalc(); toast('Fila duplicada (sin link, factura ni pagado)');
     }catch(err){ setSync('error'); toast('No se pudo duplicar: '+errMsg(err)); }
@@ -3561,6 +3611,99 @@ async function renderVentas(){
     }catch(e){ const el=$('venDia'); if(el) el.querySelector('.sub').textContent='No se pudieron cargar los tickets: '+errMsg(e); }
   }
 }
+
+/* ---------- gastos fijos (parte 40) ----------
+   Una lista de gastos que se repiten todos los meses (alquiler, gestoría, seguros…) más las
+   nóminas, que salen del total de Personal → Sueldos del mes anterior. Desde 5 días antes de
+   fin de mes, al abrir la página se cargan solos en Compras para el mes siguiente (una vez por
+   gasto y mes: si se borra la fila, no vuelve). La fila de nóminas se sigue poniendo al día con
+   el total de Sueldos mientras nadie le cambie el importe a mano ni la marque pagada. */
+const FIJOS_DIAS=5;
+let hayFijos=true;
+const mesIsoD=d=>`${d.getFullYear()}-${pad(d.getMonth()+1)}`;
+const mesNombre=k=>`${MESES[+k.slice(5,7)-1].toLowerCase()} ${k.slice(0,4)}`;
+function fijosPlan(forzar){
+  const h=new Date(), fin=new Date(h.getFullYear(),h.getMonth()+1,0).getDate();
+  const act=mesIsoD(h), sig=mesIsoD(new Date(h.getFullYear(),h.getMonth()+1,1)), ant=mesIsoD(new Date(h.getFullYear(),h.getMonth()-1,1));
+  const ventana=h.getDate()>=fin-FIJOS_DIAS;
+  return (ventana||forzar)?{mes:sig,sueldos:act,solo:false,ventana}:{mes:act,sueldos:ant,solo:true,ventana};
+}
+async function nominasDe(mes){
+  if(!window.Personal||!Personal.totalSueldos) return null;
+  try{ const t=await Personal.totalSueldos(SB?sbc:null,mes); return t.total>0?t:null; }catch(e){ console.warn('Sueldos',e); return null; }
+}
+async function generarFijos(forzar){
+  if(!hayFijos) return null;
+  const p=fijosPlan(forzar), nom=await nominasDe(p.sueldos);
+  let r;
+  try{ r=await db.fijosGenerar(p.mes,nom?nom.total:null,p.solo); }
+  catch(e){ if(/fijos_generar|gastos_fijos|schema cache|PGRST202/i.test(errMsg(e))){ hayFijos=false; return null; } throw e; }
+  const nc=(r.creados||[]).length, na=(r.actualizados||[]).length;
+  if(nc||na){
+    await cargar(true);
+    const ir=()=>{ year=+p.mes.slice(0,4); month=+p.mes.slice(5,7)-1; vista='planilla'; aplicarVista(); cargar(); };
+    const txt=nc?`Se cargaron ${pl(nc,'gasto fijo','gastos fijos')} de ${mesNombre(p.mes)}`:`Nóminas de ${mesNombre(p.mes)} puestas al día con Sueldos (${eur(r.actualizados[0].ahora)})`;
+    toast(txt,'Ver',ir,9000);
+  }
+  return r;
+}
+function abrirFijos(){
+  if(SB&&!hayFijos){ abrirModal(`<h3>Gastos fijos</h3><p>Falta correr la <b>parte 40</b> del schema en Supabase (SQL Editor). Después actualizá la página.</p><div class="row"><button class="btn primary" id="fxCerrar">Cerrar</button></div>`,true).querySelector('#fxCerrar').onclick=cerrarModal; return; }
+  const ov=abrirModal(`<h3>Gastos fijos</h3>
+    <p>Se cargan solos en Compras para el <b>mes siguiente</b>, desde ${FIJOS_DIAS} días antes de que termine el mes (al abrir la página). Las <b>nóminas</b> toman el total de Personal → Sueldos del mes que termina y se siguen poniendo al día mientras no cambies el importe a mano ni la marques pagada. En el detalle, <code>{mes}</code> se cambia por el mes del gasto y <code>{mes_anterior}</code> por el anterior.</p>
+    <div class="fx-wrap"><table class="fx"><thead><tr><th title="Activo">✓</th><th>Detalle</th><th>Importe</th><th>Día</th><th>Tipo</th><th>Desde</th><th>Hacia</th><th>Estado</th><th></th></tr></thead><tbody id="fxBody"><tr><td colspan="9" class="fx-vacio">Cargando…</td></tr></tbody></table></div>
+    <div class="fx-add"><button class="btn" id="fxAdd">+ Gasto fijo</button><button class="btn" id="fxNom">+ Nóminas (de Sueldos)</button></div>
+    <datalist id="fxl-tipo"></datalist><datalist id="fxl-desde"></datalist><datalist id="fxl-hacia"></datalist><datalist id="fxl-estado"></datalist>
+    <div class="msg" id="fxMsg"></div>
+    <div class="row"><button class="btn izq" id="fxYa" title="Carga ahora los gastos fijos del mes que viene (los que todavía no se cargaron)">Cargar ya el mes que viene</button><button class="btn" id="fxCancel">Cancelar</button><button class="btn primary" id="fxOk">Guardar</button></div>`);
+  ov.querySelector('.modal').classList.add('lg');
+  const mem=memoria[tab.empresa]||{};
+  for(const k of ['tipo','desde','hacia','estado']) ov.querySelector('#fxl-'+k).innerHTML=(mem[k]||[]).map(v=>`<option value="${esc(v)}">`).join('');
+  const body=ov.querySelector('#fxBody'), M=ov.querySelector('#fxMsg');
+  let lista=[], borrados=[], nom=null;
+  const p=fijosPlan(true);
+  const fila=(g,i)=>`<tr data-i="${i}">
+    <td><input type="checkbox" data-f="activo" ${g.activo!==false?'checked':''} aria-label="Activo"></td>
+    <td><input type="text" data-f="detalle" value="${esc(g.detalle)}" placeholder="${g.clase==='nominas'?'Nóminas {mes_anterior}':'Alquiler {mes}'}"></td>
+    <td>${g.clase==='nominas'?`<span class="fx-nom" title="Total de Personal → Sueldos de ${mesNombre(p.sueldos)}">${nom?eur(nom.total):'de Sueldos'}<small>Sueldos de ${mesNombre(p.sueldos).split(' ')[0]}</small></span>`:`<input type="text" inputmode="decimal" data-f="importe" class="num" value="${g.importe!=null?fmt(+g.importe):''}" placeholder="0,00">`}</td>
+    <td><input type="text" inputmode="numeric" data-f="dia" class="num" value="${g.dia||1}" maxlength="2"></td>
+    ${['tipo','desde','hacia','estado'].map(k=>`<td><input type="text" data-f="${k}" list="fxl-${k}" value="${esc(g[k]||'')}"></td>`).join('')}
+    <td><button class="x" data-del="${i}" title="Quitar" aria-label="Quitar">✕</button>${g.ultimo_mes?`<small class="fx-ult" title="Último mes cargado">${mesNombre(g.ultimo_mes).replace(/ (\d{2})(\d{2})$/,' $2')}</small>`:''}</td></tr>`;
+  const pintar=()=>{ body.innerHTML=lista.length?lista.map(fila).join(''):'<tr><td colspan="9" class="fx-vacio">Todavía no hay gastos fijos. Agregá el alquiler, la gestoría, los seguros… y las nóminas.</td></tr>'; ov.querySelector('#fxNom').hidden=lista.some(g=>g.clase==='nominas'); };
+  const leerForm=()=>{ for(const tr of body.querySelectorAll('tr[data-i]')){ const g=lista[+tr.dataset.i]; for(const el of tr.querySelectorAll('[data-f]')){ const f=el.dataset.f; g[f]=el.type==='checkbox'?el.checked:el.value.trim(); } } };
+  const nuevo=clase=>({clase,detalle:clase==='nominas'?'Nóminas {mes_anterior}':'',importe:null,dia:clase==='nominas'?5:1,tipo:'',desde:'',hacia:'',estado:'Pendiente',activo:true,ultimo_mes:null});
+  body.addEventListener('click',e=>{ const b=e.target.closest('[data-del]'); if(!b) return; leerForm(); const g=lista.splice(+b.dataset.del,1)[0]; if(g.id) borrados.push(g.id); pintar(); });
+  ov.querySelector('#fxAdd').onclick=()=>{ leerForm(); lista.push(nuevo('fijo')); pintar(); body.querySelector('tr:last-child [data-f="detalle"]').focus(); };
+  ov.querySelector('#fxNom').onclick=()=>{ leerForm(); lista.push(nuevo('nominas')); pintar(); };
+  ov.querySelector('#fxCancel').onclick=cerrarModal;
+  const guardar=async()=>{
+    leerForm();
+    for(const g of lista){
+      if(!g.detalle){ throw new Error('Falta el detalle en un renglón.'); }
+      if(g.clase!=='nominas'){ const n=parseMoney(g.importe); if(n==null||isNaN(n)||n<=0) throw new Error(`Importe inválido en «${g.detalle}».`); g.importe=n; } else g.importe=null;
+      const d=parseInt(g.dia,10); if(!(d>=1&&d<=31)) throw new Error(`Día inválido en «${g.detalle}» (1 a 31; si el mes es más corto va el último día).`); g.dia=d;
+    }
+    for(const id of borrados) await db.fijoBorrar(id);
+    // uno nuevo empieza a cargarse desde el mes que viene (no se duplica lo que ya cargaste a mano este mes)
+    for(let i=0;i<lista.length;i++){ const g=lista[i]; g.orden=i+1; if(!g.id) g.ultimo_mes=mesIsoD(new Date()); g.id=await db.fijoGuardar(g); }
+    borrados=[];
+  };
+  ov.querySelector('#fxOk').onclick=async()=>{
+    const b=ov.querySelector('#fxOk'); b.disabled=true; M.className='msg'; M.textContent='Guardando…';
+    try{ await guardar(); cerrarModal(); toast('Gastos fijos guardados'); if(fijosPlan().ventana) generarFijos().catch(e=>toast('No se pudieron cargar los gastos fijos: '+errMsg(e))); }
+    catch(e){ M.className='msg bad'; M.textContent=errMsg(e); b.disabled=false; }
+  };
+  ov.querySelector('#fxYa').onclick=async()=>{
+    const b=ov.querySelector('#fxYa'); b.disabled=true; M.className='msg'; M.textContent=`Cargando los de ${mesNombre(p.mes)}…`;
+    try{ await guardar(); const r=await generarFijos(true); const n=r?(r.creados||[]).length:0; if(n) cerrarModal(); else { M.textContent=`No había nada para cargar en ${mesNombre(p.mes)}: ya estaban cargados${lista.some(g=>g.clase==='nominas')&&!nom?' (las nóminas necesitan un total en Sueldos)':''}.`; b.disabled=false; } }
+    catch(e){ M.className='msg bad'; M.textContent=errMsg(e); b.disabled=false; }
+  };
+  (async()=>{
+    try{ nom=await nominasDe(p.sueldos); lista=await db.fijosList(); pintar(); }
+    catch(e){ if(/gastos_fijos|schema cache/i.test(errMsg(e))){ hayFijos=false; cerrarModal(); abrirFijos(); return; } body.innerHTML=`<tr><td colspan="9" class="fx-vacio bad">No se pudo cargar: ${esc(errMsg(e))}</td></tr>`; }
+  })();
+}
+$('btnFijos').onclick=abrirFijos;
 
 /* ---------- exportar para la gestora ----------
    Un Excel con dos hojas en el formato que ya recibe la gestora: "Compras" (la planilla,

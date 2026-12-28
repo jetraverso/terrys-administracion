@@ -549,14 +549,17 @@ const store={
 
 async function sbLoad(){
   const d=await sb('load',{});
+  aplicarDatos(d);
+  setPendientes(Number(d.pendientes)||0);
+  cargado=true; setSync('al día · '+new Date().toLocaleTimeString('es-ES',{hour:'2-digit',minute:'2-digit'}));
+  renderAll();
+}
+function aplicarDatos(d){
   config=mergeConfig(d.config||{});
   const nm={};
   for(const r of (d.turnos||[])){ const key=mk(r.fecha); const m=nm[key]=nm[key]||{turnos:{},ajustes:{}}; const en=normEntry(r.entry); if(en) ((m.turnos[r.fecha]=m.turnos[r.fecha]||{})[r.emp]=m.turnos[r.fecha][r.emp]||{})[r.shift]=en; }
   for(const a of (d.ajustes||[])){ const m=nm[a.key]=nm[a.key]||{turnos:{},ajustes:{}}; m.ajustes[a.emp]={min:Number(a.min)||0,extra:Number(a.extra)||0,nota:a.nota||''}; }
   for(const k in meses) delete meses[k]; Object.assign(meses,nm);
-  setPendientes(Number(d.pendientes)||0);
-  cargado=true; setSync('al día · '+new Date().toLocaleTimeString('es-ES',{hour:'2-digit',minute:'2-digit'}));
-  renderAll();
 }
 function setPendientes(n){
   pendientes=n;
@@ -1136,5 +1139,16 @@ function mostrar(){ if(!R) return; refrescar(!cargado); if(vista==='ajustes'){ r
 async function contarPendientes(c){
   try{ const {data:j}=await c.rpc('hr_load',{p:{desde:'2999-01-01'}}); return j&&j.ok?Number(j.data.pendientes)||0:0; }catch(_){ return 0; }
 }
-window.Personal={montar,mostrar,contarPendientes,ir:v=>{ if(R) irVista(v); else { try{ localStorage.setItem('hr-vista',v); }catch(_){} vista=v; } }};
+// Total de Sueldos de un mes ('AAAA-MM'), lo mismo que muestra la vista Sueldos. Lo usa Compras
+// para cargar las nóminas del mes siguiente. Si la solapa no se abrió todavía, lee los datos sin montarla.
+async function totalSueldos(c,key){
+  if(!cargado){
+    if(c){ const {data:j,error}=await c.rpc('hr_load',{p:{}}); if(error) throw error; if(!j||!j.ok) throw new Error((j&&j.error)||'Personal'); aplicarDatos(j.data); }
+    else { const all=lsLoad(); config=mergeConfig(all.config||{}); for(const k in meses) delete meses[k]; for(const k in (all.meses||{})) meses[k]=cleanMes(all.meses[k]); }
+  }
+  const [y,m]=key.split('-').map(Number), dias=diasMes(new Date(y,m-1,1));
+  const emps=empPeriodo(dias,key), total=emps.reduce((a,e)=>a+calcPago(e,dias,key).total,0);
+  return {total:Math.round(total*100)/100, personas:emps.length};
+}
+window.Personal={montar,mostrar,contarPendientes,totalSueldos,ir:v=>{ if(R) irVista(v); else { try{ localStorage.setItem('hr-vista',v); }catch(_){} vista=v; } }};
 })();
