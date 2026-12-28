@@ -414,6 +414,12 @@ button.wcal-d{cursor:pointer} button.wcal-d:hover{filter:brightness(1.18)}
 .wcal-ley{display:flex;gap:16px;flex-wrap:wrap;align-items:center;font-size:12.5px;color:var(--ink-2);margin-top:12px}
 .wcal-ley i{display:inline-block;width:12px;height:12px;border-radius:4px;vertical-align:-1px;margin-right:5px}
 .wcal-ley .c i{background:var(--r-ok)}.wcal-ley .p i{background:var(--r-pend)}.wcal-ley .x i{background:var(--r-pas)}
+.wcal-ley .n i,.wcal-d.c-no{background:repeating-linear-gradient(135deg,color-mix(in srgb,var(--ink) 22%,transparent) 0 4px,transparent 4px 9px)}
+.wcal-d span.mk{background:var(--ink);color:var(--surface);text-transform:capitalize}.wcal-d span.mk.cu{background:none;color:var(--ink);border:1px solid var(--line-2)}
+.wdias{margin-top:14px;font-size:13.5px}.wdias>b{display:block;margin-bottom:4px}
+.wdias-i{display:flex;flex-wrap:wrap;gap:2px 14px;justify-content:space-between;width:100%;padding:9px 2px;border:0;border-top:1px solid var(--line);background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.wdias-i:hover{background:color-mix(in srgb,var(--ink) 6%,transparent)}.wdias-i span:first-child{font-weight:600}.wdias-i span:last-child{color:var(--ink-2)}
+.wdr{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0 4px}.modal .wedit input:disabled{opacity:.4}
 .wtabla tr.wdia.wflash td{animation:wflash 1.8s}
 @keyframes wflash{0%,55%{background:color-mix(in oklab,var(--accent) 38%,var(--surface-2))}}
 .wag2{display:grid;grid-template-columns:minmax(240px,380px) minmax(0,1fr);gap:22px;align-items:start}
@@ -825,7 +831,7 @@ button.wcal-d{cursor:pointer} button.wcal-d:hover{filter:brightness(1.18)}
 const SUPABASE_URL='https://cgkpklimplpedgxbgzvu.supabase.co';
 const SUPABASE_KEY='sb_publishable_yG1hrdoynoxBBYh9LX7QpA_we_bb_qC';
 
-const VERSION='3.45';
+const VERSION='3.46';
 
 /* Solapas. Para sumar otra sociedad con la misma planilla, agregá una línea
    con otro "empresa". Las solapas de otro tipo se agregan más adelante. */
@@ -1321,8 +1327,8 @@ async function contarPendientesWeb(){
   }catch(_){}
 }
 // Solapa Reservas, de arriba abajo: reservas (pendientes y confirmadas; las canceladas y rechazadas
-// quedan ocultas hasta tocar «Mostrar ocultas») · calendario de este mes y el siguiente con las
-// personas de cada mediodía y cada noche · agenda · consultas de eventos · avisos al celular (plegado).
+// quedan ocultas hasta tocar «Mostrar ocultas») · calendario con las personas de cada mediodía y
+// cada noche, donde además se cierran días o se les pone cupo · agenda · consultas de eventos · avisos al celular (plegado).
 let webOcultas=false, webAvDatos=null;
 let webAvAbierto=(()=>{ try{ return localStorage.getItem('web-avisos-abierto')==='1'; }catch(_){ return false; } })();
 const resOculta=r=>r.estado==='cancelada'||r.estado==='rechazada';
@@ -1336,10 +1342,18 @@ const resPasada=(r,lim)=>`${r.fecha} ${String(r.hora).slice(0,5)}`<=lim;
 const RES_CIERRE={m:'15:30',n:'23:00'};
 function resTurnoCerrado(r,hoy){ if(r.fecha<hoy) return true; if(r.fecha>hoy) return false; const d=new Date(); return `${pad(d.getHours())}:${pad(d.getMinutes())}`>=RES_CIERRE[resNoche(r)?'n':'m']; }
 let webResPorId=new Map();
+// Días cerrados, llenos o con cupo (tabla reservas_dias, parte 42). null = falta correr la parte 42.
+let webDias=null, webCalMes=0, webCalLista=[];
+const W_TURNO={abierto:'Abierto',cerrado:'Cerrado',lleno:'Lleno'};
+const diaTexto=x=>{
+  const t=(e,c)=>e==='abierto'?(c?`cupo ${c}`:'abierto'):W_TURNO[e].toLowerCase();
+  const m=t(x.mediodia,x.cupo_mediodia), n=t(x.noche,x.cupo_noche);
+  return m===n&&!/^cupo/.test(m)?`${m[0].toUpperCase()+m.slice(1)} todo el día`:`☀️ ${m} · 🌙 ${n}`;
+};
 // Calendario: por día, personas del mediodía y de la noche (pendientes + confirmadas).
 // Colores como en la lista: verde = todo confirmado, naranja = hay alguna sin confirmar, rojo = día pasado.
 function panelCalendario(lista,hoy){
-  const porDia={};
+  const porDia={}, marcas=new Map((webDias||[]).map(x=>[x.dia,x]));
   for(const r of lista){
     if(resOculta(r)) continue;
     const d=porDia[r.fecha]=porDia[r.fecha]||{m:0,n:0,mp:false,np:false,c:0};
@@ -1351,22 +1365,94 @@ function panelCalendario(lista,hoy){
     const dias=new Date(y,m+1,0).getDate(), hueco=(new Date(y,m,1).getDay()+6)%7;   // la semana empieza el lunes
     let c='<i></i>'.repeat(hueco), nRes=0, nPers=0;
     for(let d=1;d<=dias;d++){
-      const iso=`${y}-${pad(m+1)}-${pad(d)}`, x=porDia[iso], pas=iso<hoy;
+      const iso=`${y}-${pad(m+1)}-${pad(d)}`, x=porDia[iso], pas=iso<hoy, k=marcas.get(iso);
       if(x){ nRes+=x.c; nPers+=x.m+x.n; }
-      const cls=`wcal-d${iso===hoy?' hoy':''}${pas?' pasado':''}${x?(pas?' c-pas':x.mp||x.np?' c-pend':' c-ok'):''}`;
+      const cls=`wcal-d${iso===hoy?' hoy':''}${pas?' pasado':''}${x?(pas?' c-pas':x.mp||x.np?' c-pend':' c-ok'):''}${k&&!pas&&k.mediodia!=='abierto'&&k.noche!=='abierto'?' c-no':''}`;
       const chip=(n,pend,ico)=>n?`<span class="${pas?'pas':pend?'pend':'ok'}">${ico} ${n}</span>`:'';
-      const chips=x?chip(x.m,x.mp,'☀️')+chip(x.n,x.np,'🌙'):'';
+      // con cupo, el número va como «personas/cupo»
+      const turno=(n,pend,ico,e,cupo)=>{
+        const c=cupo&&e==='abierto'?'/'+cupo:'';
+        return (n?chip(n+c,pend,ico):c?`<span class="mk cu">${ico} 0${c}</span>`:'')+(e!=='abierto'?`<span class="mk">${ico} ${e}</span>`:'');
+      };
+      const igual=k&&k.mediodia===k.noche&&k.mediodia!=='abierto', em=k&&!igual?k.mediodia:'abierto', en=k&&!igual?k.noche:'abierto';
+      const chips=turno(x?x.m:0,x&&x.mp,'☀️',em,k&&!igual&&k.cupo_mediodia)+turno(x?x.n:0,x&&x.np,'🌙',en,k&&!igual&&k.cupo_noche)+(igual?`<span class="mk">${k.mediodia}</span>`:'');
       const num=`<b>${d}${iso===hoy?'<em>hoy</em>':''}</b>`;
-      const tit=x?`${fechaLargaW(iso)}: ${[x.m?`mediodía ${x.m} personas`:'',x.n?`noche ${x.n} personas`:''].filter(Boolean).join(' · ')}${pas?' (ya pasó)':x.mp||x.np?' (hay reservas sin confirmar)':' (todo confirmado)'}`:'';
-      c+=x?`<button type="button" class="${cls}" data-w-cal="${iso}" title="${esc(tit)}" aria-label="${esc(tit)}">${num}${chips}</button>`:`<div class="${cls}">${num}</div>`;
+      const tit=(x?`${fechaLargaW(iso)}: ${[x.m?`mediodía ${x.m} personas`:'',x.n?`noche ${x.n} personas`:''].filter(Boolean).join(' · ')}${pas?' (ya pasó)':x.mp||x.np?' (hay reservas sin confirmar)':' (todo confirmado)'}`:fechaLargaW(iso))+(k?` · ${diaTexto(k)}${k.motivo?` (${k.motivo})`:''}`:'');
+      c+=x||!pas?`<button type="button" class="${cls}" data-w-cal="${iso}" title="${esc(tit)}" aria-label="${esc(tit)}">${num}${chips}</button>`:`<div class="${cls}">${num}</div>`;
     }
     return `<div class="wcal-mes"><h3>${MESES[m]} ${y}<small>${nRes?`${nRes} reserva${nRes>1?'s':''} · ${nPers} personas`:'sin reservas'}</small></h3>
       <div class="wcal-cu"><div class="wcal-sem"><span>L</span><span>M</span><span>X</span><span>J</span><span>V</span><span>S</span><span>D</span></div><div class="wcal-g">${c}</div></div></div>`;
   };
-  const d0=new Date(hoy+'T12:00:00'), y=d0.getFullYear(), m=d0.getMonth();
-  return `<div class="panel"><h2>Calendario</h2><div class="sub">Las reservas de este mes y del que viene. El número es la cantidad de personas de ese mediodía ☀️ o esa noche 🌙 (suma todas las reservas, sin las canceladas ni rechazadas). Tocá un día para ir a sus reservas.</div>
-    <div class="wcal">${mes(y,m)}${mes(m===11?y+1:y,(m+1)%12)}</div>
-    <div class="wcal-ley"><span class="c"><i></i>Todo confirmado</span><span class="p"><i></i>Hay alguna sin confirmar</span><span class="x"><i></i>Ya pasó</span></div></div>`;
+  const d0=new Date(hoy+'T12:00:00'), a=new Date(d0.getFullYear(),d0.getMonth()+webCalMes,1), b=new Date(a.getFullYear(),a.getMonth()+1,1);
+  const prox=(webDias||[]).filter(x=>x.dia>=hoy);
+  return `<div class="panel" id="wCalPanel"><div class="wcab"><h2>Calendario</h2><div class="wseg"><button class="btn" data-w-calmes="-1"${webCalMes<=0?' disabled':''} aria-label="Meses anteriores">‹</button><button class="btn" data-w-calmes="1"${webCalMes>=4?' disabled':''} aria-label="Meses siguientes">›</button><button class="btn primary" data-w-dias>Cerrar días o poner cupo</button></div></div><div class="sub">Tocá un día para cerrarlo, ponerlo lleno, ponerle un cupo o ir a sus reservas. El número es la cantidad de personas de ese mediodía ☀️ o esa noche 🌙 (suma todas las reservas, sin las canceladas ni rechazadas).</div>
+    ${webDias?'':'<div class="aviso">Para cerrar días o poner cupos falta correr la parte 42 en Supabase.</div>'}
+    <div class="wcal">${mes(a.getFullYear(),a.getMonth())}${mes(b.getFullYear(),b.getMonth())}</div>
+    <div class="wcal-ley"><span class="c"><i></i>Todo confirmado</span><span class="p"><i></i>Hay alguna sin confirmar</span><span class="x"><i></i>Ya pasó</span><span class="n"><i></i>Cerrado o lleno</span></div>
+    ${prox.length?`<div class="wdias"><b>Días marcados</b>${prox.map(x=>`<button type="button" class="wdias-i" data-w-dia-ed="${x.dia}"><span>${esc(fechaLargaW(x.dia))}</span><span>${esc(diaTexto(x))}${x.motivo?` · ${esc(x.motivo)}`:''}</span></button>`).join('')}</div>`:''}</div>`;
+}
+/* Ventana para marcar uno o varios días. No toca las reservas que ya están: solo frena las nuevas de la web. */
+function editarDias(iso){
+  if(!webDias){ toast('Falta correr la parte 42 en Supabase'); return; }
+  const hoy=hoyISO(), x=webDias.find(d=>d.dia===iso)||{mediodia:'abierto',noche:'abierto'};
+  const sel=(id,v)=>`<select id="${id}">${Object.entries(W_TURNO).map(([k,t])=>`<option value="${k}"${k===v?' selected':''}>${t}</option>`).join('')}</select>`;
+  const ov=abrirModal(`<h3>${iso?esc(fechaLargaW(iso).replace(/^./,c=>c.toUpperCase())):'Cerrar días o poner cupo'}</h3>
+    <p>Vale para las reservas nuevas de la web. Las que ya están no se cancelan, y desde el admin podés seguir editándolas.</p>
+    <div class="wdr"><button class="btn" type="button" data-r="cerrado">Cerrado todo el día</button><button class="btn" type="button" data-r="lleno">Lleno todo el día</button><button class="btn" type="button" data-r="abierto">Abierto sin cupo</button></div>
+    <form class="wedit" id="wdForm">
+      <div><label for="wdA">Desde</label><input type="date" id="wdA" min="${hoy}" value="${iso||''}" required></div>
+      <div><label for="wdB">Hasta</label><input type="date" id="wdB" min="${hoy}" value="${iso||''}" required></div>
+      <div><label for="wdM">☀️ Mediodía</label>${sel('wdM',x.mediodia)}</div>
+      <div><label for="wdMc">Cupo de personas</label><input type="number" id="wdMc" min="1" max="500" inputmode="numeric" placeholder="sin tope" value="${x.cupo_mediodia||''}"></div>
+      <div><label for="wdN">🌙 Noche</label>${sel('wdN',x.noche)}</div>
+      <div><label for="wdNc">Cupo de personas</label><input type="number" id="wdNc" min="1" max="500" inputmode="numeric" placeholder="sin tope" value="${x.cupo_noche||''}"></div>
+      <div class="full"><label for="wdT">Motivo (opcional, lo ve el cliente en el calendario)</label><input type="text" id="wdT" maxlength="80" placeholder="Ej. Cerrado por vacaciones" value="${esc(x.motivo||'')}"></div>
+    </form>
+    <div class="sub" id="wdRes" aria-live="polite"></div>
+    <div class="msg bad" id="wdMsg" role="alert"></div>
+    <div class="row">${iso?'<button class="btn" id="wdVer" hidden>Ver sus reservas</button>':''}<button class="btn" id="wdCancel">Cancelar</button><button class="btn primary" id="wdOk">Guardar</button></div>`);
+  const q=s=>ov.querySelector(s);
+  // El cupo solo tiene sentido con el turno abierto.
+  const cupos=()=>{ q('#wdMc').disabled=q('#wdM').value!=='abierto'; q('#wdNc').disabled=q('#wdN').value!=='abierto'; };
+  let tk=0;
+  const contar=async()=>{
+    const a=q('#wdA').value, b=q('#wdB').value, n=++tk, p=q('#wdRes'); p.textContent='';
+    if(!a||!b||b<a) return;
+    const {data,error}=await sbc.from('reservas').select('hora,personas').gte('fecha',a).lte('fecha',b).in('estado',['pendiente','confirmada']).limit(1000);
+    if(n!==tk||error||!q('#wdRes')) return;
+    const m=sumaPers(data.filter(r=>!resNoche(r))), no=sumaPers(data.filter(resNoche));
+    p.innerHTML=data.length?`Ya hay <b>${data.length} reserva${data.length===1?'':'s'}</b>: ${m} persona${m===1?'':'s'} al mediodía y ${no} a la noche. Si cerrás, avisales vos.`:'No hay reservas todavía.';
+    if(q('#wdVer')) q('#wdVer').hidden=!data.length;
+  };
+  ov.querySelectorAll('[data-r]').forEach(b=>b.onclick=()=>{
+    q('#wdM').value=q('#wdN').value=b.dataset.r;
+    if(b.dataset.r==='abierto'){ q('#wdMc').value=q('#wdNc').value=q('#wdT').value=''; }
+    cupos();
+  });
+  q('#wdM').onchange=q('#wdN').onchange=cupos;
+  q('#wdA').onchange=()=>{ if(!q('#wdB').value||q('#wdB').value<q('#wdA').value) q('#wdB').value=q('#wdA').value; contar(); };
+  q('#wdB').onchange=contar;
+  q('#wdCancel').onclick=cerrarModal;
+  if(q('#wdVer')) q('#wdVer').onclick=()=>{ cerrarModal(); irADiaRes(iso); };
+  const guardar=async()=>{
+    const a=q('#wdA').value, b=q('#wdB').value, msg=q('#wdMsg'); msg.textContent='';
+    if(!a||!b){ msg.textContent='Elegí desde qué día hasta qué día.'; return; }
+    if(b<a){ msg.textContent='«Hasta» tiene que ser igual o posterior a «Desde».'; return; }
+    if(a<hoy){ msg.textContent='Ese día ya pasó.'; return; }
+    const cupo=(e,c)=>q(e).value==='abierto'&&q(c).value!==''?+q(c).value:null;
+    const o={mediodia:q('#wdM').value,noche:q('#wdN').value,cupo_mediodia:cupo('#wdM','#wdMc'),cupo_noche:cupo('#wdN','#wdNc'),motivo:q('#wdT').value.trim()||null,actualizada:new Date().toISOString()};
+    for(const c of [o.cupo_mediodia,o.cupo_noche]) if(c!==null&&!(Number.isInteger(c)&&c>=1&&c<=500)){ msg.textContent='El cupo va de 1 a 500 personas.'; return; }
+    const dias=[]; for(let d=new Date(a+'T12:00:00Z');d.toISOString().slice(0,10)<=b;d.setUTCDate(d.getUTCDate()+1)) dias.push(d.toISOString().slice(0,10));
+    if(dias.length>120){ msg.textContent='Como mucho, 120 días por vez.'; return; }
+    q('#wdOk').disabled=true;
+    const libre=o.mediodia==='abierto'&&o.noche==='abierto'&&!o.cupo_mediodia&&!o.cupo_noche;   // abierto sin tope: se saca la marca
+    const {error}=libre?await sbc.from('reservas_dias').delete().gte('dia',a).lte('dia',b):await sbc.from('reservas_dias').upsert(dias.map(dia=>({dia,...o})));
+    if(error){ q('#wdOk').disabled=false; msg.textContent='No se pudo guardar: '+errMsg(error); return; }
+    cerrarModal(); toast(libre?'Abierto otra vez en la web':dias.length>1?`${dias.length} días guardados`:'Día guardado'); renderWeb();
+  };
+  q('#wdOk').onclick=guardar;
+  q('#wdForm').addEventListener('submit',e=>{ e.preventDefault(); guardar(); });
+  cupos(); contar();
 }
 async function irADiaRes(iso){
   const quiere=iso<hoyISO()?'anteriores':'proximas';
@@ -1381,7 +1467,7 @@ async function renderWeb(){
   if(!SB){ cont.innerHTML='<div class="aviso">La solapa Web necesita Supabase: en modo demo no hay reservas.</div>'; return; }
   if(!cont.querySelector('.wweb')) cont.innerHTML='<div class="panel"><div class="vacio">Cargando…</div></div>';
   const hoy=hoyISO();
-  const d0=new Date(hoy+'T12:00:00'), fin=new Date(d0.getFullYear(),d0.getMonth()+2,0);
+  const d0=new Date(hoy+'T12:00:00'), fin=new Date(d0.getFullYear(),d0.getMonth()+6,0);
   const calIni=hoy.slice(0,8)+'01', calFin=`${fin.getFullYear()}-${pad(fin.getMonth()+1)}-${pad(fin.getDate())}`;
   let res,con,age,cal,avisos;
   try{
@@ -1395,13 +1481,15 @@ async function renderWeb(){
     res=a.data; con=b.data; age=c.data; cal=k.data;
     const v=await sbc.from('web_avisos').select('*').eq('id',1).maybeSingle();
     avisos=v.error?{error:errMsg(v.error)}:(v.data||{error:'sin fila'});
+    const rd=await sbc.from('reservas_dias').select('*').gte('dia',calIni).order('dia').limit(500);
+    webDias=rd.error?null:rd.data;
   }catch(e){
     if(tk!==repTk) return;
     const m=errMsg(e);
     cont.innerHTML=`<div class="aviso">No se pudieron cargar los datos de la web: ${esc(m)}${/does not exist|reservas|agenda|eventos_consultas|schema cache/i.test(m)?' (falta correr la parte 9 del schema.sql en Supabase)':''}</div>`; return;
   }
   if(tk!==repTk||vista!=='web') return;
-  webAvDatos=avisos;
+  webAvDatos=avisos; webCalLista=cal;
   const pendR=res.filter(r=>r.estado==='pendiente').length, pendC=con.filter(c=>c.estado==='nueva').length;
   const cerradas=webVer==='proximas'?res.filter(r=>!resOculta(r)&&resTurnoCerrado(r,hoy)).length:0;
   const escondida=r=>resOculta(r)||(webVer==='proximas'&&resTurnoCerrado(r,hoy));
@@ -2449,7 +2537,10 @@ $('reportes').addEventListener('click',async e=>{
     const pa=document.querySelector('#reportes .panel.wav'); if(pa&&webAvDatos){ pa.outerHTML=panelAvisos(webAvDatos); estadoRecordatorios(); } else renderWeb();
     return;
   }
-  const cal=e.target.closest('[data-w-cal]'); if(cal){ irADiaRes(cal.dataset.wCal); return; }
+  const cal=e.target.closest('[data-w-cal]'); if(cal){ const d=cal.dataset.wCal; if(d<hoyISO()||!webDias) irADiaRes(d); else editarDias(d); return; }
+  const de=e.target.closest('[data-w-dia-ed]'); if(de){ editarDias(de.dataset.wDiaEd); return; }
+  if(e.target.closest('[data-w-dias]')){ editarDias(''); return; }
+  const cm=e.target.closest('[data-w-calmes]'); if(cm){ webCalMes=Math.min(4,Math.max(0,webCalMes+ +cm.dataset.wCalmes)); $('wCalPanel').outerHTML=panelCalendario(webCalLista,hoyISO()); return; }
   const av=e.target.closest('[data-w-av]'); if(av){ webAviso(av.dataset.wAv); return; }
   const d=e.target.closest('[data-w-del]');
   if(d&&confirm('¿Borrar esta fecha de la agenda?')){

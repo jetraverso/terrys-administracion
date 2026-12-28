@@ -5824,3 +5824,159 @@ revoke all on function public.fijos_rehacer(text, text) from public;
 grant execute on function public.fijos_rehacer(text, text) to authenticated;
 
 notify pgrst, 'reload schema';
+
+-- =====================================================================
+-- PARTE 42 · Reservas: días cerrados, llenos o con cupo
+-- ---------------------------------------------------------------------
+-- reservas_dias: una fila por día marcado desde Administración → Reservas.
+--   Mediodía y noche van por separado: abierto / cerrado / lleno y, si hace
+--   falta, un cupo (tope de personas sumando las reservas pendientes y
+--   confirmadas de ese turno). Un día sin fila está abierto y sin tope.
+-- web_reservas_dias(): lo que ve la web para armar el calendario. No dice
+--   cuántas reservas hay: solo el estado y, si hay cupo, los lugares libres.
+-- web_reservar(): además de lo de antes, rechaza los turnos cerrados,
+--   llenos o sin lugar suficiente. Desde el admin se puede cargar y editar igual.
+-- Marcar un día NO cancela las reservas que ya estaban.
+-- =====================================================================
+
+create table if not exists public.reservas_dias (
+  dia           date primary key,
+  mediodia      text not null default 'abierto' check (mediodia in ('abierto', 'cerrado', 'lleno')),
+  noche         text not null default 'abierto' check (noche in ('abierto', 'cerrado', 'lleno')),
+  cupo_mediodia int check (cupo_mediodia between 1 and 500),
+  cupo_noche    int check (cupo_noche between 1 and 500),
+  motivo        text check (char_length(motivo) <= 80),
+  actualizada   timestamptz not null default now()
+);
+alter table public.reservas_dias enable row level security;
+revoke all on public.reservas_dias from anon, authenticated;
+grant select, insert, update, delete on public.reservas_dias to authenticated;
+drop policy if exists reservas_dias_admin on public.reservas_dias;
+create policy reservas_dias_admin on public.reservas_dias for all to authenticated
+  using (public.es_admin()) with check (public.es_admin());
+
+-- Estado de un turno: {"e": "abierto|cerrado|lleno", "libres": n o null}.
+-- Antes de las 17:00 es mediodía (igual que en el calendario del admin).
+create or replace function public._reservas_turno(p_dia date, p_noche boolean)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+declare
+  d public.reservas_dias;
+  v_e text; v_cupo int; v_libres int;
+begin
+  select * into d from public.reservas_dias where dia = p_dia;
+  if not found then return jsonb_build_object('e', 'abierto', 'libres', null); end if;
+  v_e    := case when p_noche then d.noche else d.mediodia end;
+  v_cupo := case when p_noche then d.cupo_noche else d.cupo_mediodia end;
+  if v_e = 'abierto' and v_cupo is not null then
+    select greatest(0, v_cupo - coalesce(sum(personas), 0)) into v_libres
+      from public.reservas
+     where fecha = p_dia and estado in ('pendiente', 'confirmada')
+       and (hora >= time '17:00') = p_noche;
+    if v_libres = 0 then v_e := 'lleno'; end if;
+  end if;
+  return jsonb_build_object('e', v_e, 'libres', case when v_e = 'abierto' then v_libres end);
+end;
+$$;
+revoke all on function public._reservas_turno(date, boolean) from public, anon, authenticated;
+
+create or replace function public.web_reservas_dias()
+returns jsonb
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select coalesce(jsonb_agg(jsonb_build_object(
+           'dia', dia, 'm', public._reservas_turno(dia, false), 'n', public._reservas_turno(dia, true),
+           'motivo', motivo) order by dia), '[]'::jsonb)
+    from public.reservas_dias
+   where dia between (now() at time zone 'Europe/Madrid')::date
+                 and (now() at time zone 'Europe/Madrid')::date + 90;
+$$;
+revoke all on function public.web_reservas_dias() from public;
+grant execute on function public.web_reservas_dias() to anon, authenticated;
+
+-- Reserva desde la web (igual que en la parte 9/11, más el control del día).
+create or replace function public.web_reservar(p jsonb)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_hoy   date := (now() at time zone 'Europe/Madrid')::date;
+  v_ahora time := (now() at time zone 'Europe/Madrid')::time;
+  v_fecha date;
+  v_hora  time;
+  v_pers  int;
+  v_tel   text := public._txt(p ->> 'telefono', 30);
+  v_id    bigint;
+  v_t     jsonb;
+begin
+  if public._txt(p ->> 'web', 200) is not null then          -- campo trampa para bots
+    return jsonb_build_object('ok', true);
+  end if;
+  begin
+    v_fecha := (p ->> 'fecha')::date;
+    v_hora  := (p ->> 'hora')::time;
+    v_pers  := (p ->> 'personas')::int;
+  exception when others then
+    raise exception 'datos inválidos' using errcode = '22023';
+  end;
+  if v_fecha is null or v_fecha < v_hoy or v_fecha > v_hoy + 90 then
+    raise exception 'fecha fuera de rango' using errcode = '22023';
+  end if;
+  if v_hora is null or extract(minute from v_hora)::int % 15 <> 0
+     or not (v_hora between time '13:00' and time '15:00' or v_hora between time '20:00' and time '22:30') then
+    raise exception 'horario sin reserva' using errcode = '22023';
+  end if;
+  if v_fecha = v_hoy and v_hora <= v_ahora + interval '30 minutes' then
+    raise exception 'horario pasado' using errcode = '22023';
+  end if;
+  if v_pers is null or v_pers not between 1 and 30 then
+    raise exception 'personas fuera de rango' using errcode = '22023';
+  end if;
+  if v_tel is null or v_tel !~ '^[0-9 +().-]{6,30}$' then
+    raise exception 'teléfono inválido' using errcode = '22023';
+  end if;
+  if (select count(*) from public.reservas where telefono = v_tel and creada > now() - interval '1 day') >= 3
+     or (select count(*) from public.reservas where creada > now() - interval '1 day') >= 200 then
+    raise exception 'demasiadas reservas, llamanos' using errcode = '54000';
+  end if;
+  -- De a una por día: dos reservas a la vez no pueden pasarse del cupo.
+  perform pg_advisory_xact_lock(hashtext('reservas:' || v_fecha));
+  v_t := public._reservas_turno(v_fecha, v_hora >= time '17:00');
+  if v_t ->> 'e' = 'cerrado' then
+    raise exception 'turno cerrado' using errcode = '22023';
+  elsif v_t ->> 'e' = 'lleno' then
+    raise exception 'turno completo' using errcode = '22023';
+  elsif (v_t ->> 'libres')::int < v_pers then
+    raise exception 'sin lugar: quedan %', v_t ->> 'libres' using errcode = '22023';
+  end if;
+  insert into public.reservas (fecha, hora, personas, nombre, telefono, email, comentario)
+  values (v_fecha, v_hora, v_pers, public._txt(p ->> 'nombre', 80), v_tel,
+          public._txt(p ->> 'email', 120), public._txt(p ->> 'comentario', 500))
+  returning id into v_id;
+  return jsonb_build_object('ok', true, 'id', v_id);
+end;
+$$;
+revoke all on function public.web_reservar(jsonb) from public;
+grant execute on function public.web_reservar(jsonb) to anon, authenticated;
+
+-- Fin de año: 31 de diciembre y 1 de enero, cerrado todo el día.
+insert into public.reservas_dias (dia, mediodia, noche, motivo) values
+  ('2026-12-31', 'cerrado', 'cerrado', 'Cerrado por Fin de Año'),
+  ('2027-01-01', 'cerrado', 'cerrado', 'Cerrado por Año Nuevo')
+on conflict (dia) do nothing;
+
+notify pgrst, 'reload schema';
+
+-- Comprobación: los días marcados y si ya había reservas activas (para avisarles).
+select d.dia, d.mediodia, d.noche, d.motivo,
+       (select count(*) from public.reservas r where r.fecha = d.dia and r.estado in ('pendiente', 'confirmada')) as reservas_activas
+  from public.reservas_dias d order by d.dia;
