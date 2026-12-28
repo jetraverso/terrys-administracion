@@ -831,7 +831,7 @@ button.wcal-d{cursor:pointer} button.wcal-d:hover{filter:brightness(1.18)}
 const SUPABASE_URL='https://cgkpklimplpedgxbgzvu.supabase.co';
 const SUPABASE_KEY='sb_publishable_yG1hrdoynoxBBYh9LX7QpA_we_bb_qC';
 
-const VERSION='3.47';
+const VERSION='3.48';
 
 /* Solapas. Para sumar otra sociedad con la misma planilla, agregá una línea
    con otro "empresa". Las solapas de otro tipo se agregan más adelante. */
@@ -1513,7 +1513,7 @@ async function renderWeb(){
         <td class="wp">${r.personas} p.</td>
         <td class="wt"><a href="tel:${esc(r.telefono)}">${esc(r.telefono)}</a>${r.email?`<small>${esc(r.email)}</small>`:''}</td>
         <td><select data-w-res="${r.id}" aria-label="Estado de la reserva">${optEst(W_EST_RES,r.estado)}</select></td>
-        <td class="wa"><div class="wa2"><button class="btn" type="button" data-w-editar="${r.id}" title="Cambiar fecha, hora, personas o datos">Editar</button><a class="btn" href="${esc(waLink(r.telefono,txt))}" target="_blank" rel="noopener" title="Abre WhatsApp con el mensaje de confirmación">WhatsApp</a></div></td>
+        <td class="wa"><div class="wa2"><button class="btn" type="button" data-w-editar="${r.id}" title="Cambiar fecha, hora, personas o datos">Editar</button>${/\d{6}/.test(String(r.telefono).replace(/\D/g,''))?`<a class="btn" href="${esc(waLink(r.telefono,txt))}" target="_blank" rel="noopener" title="Abre WhatsApp con el mensaje de confirmación">WhatsApp</a>`:''}</div></td>
       </tr>`;}).join('');
   }).join('');
   const filaCon=c=>`<div class="wcon w-${c.estado}">

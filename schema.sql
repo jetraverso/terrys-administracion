@@ -6047,3 +6047,61 @@ $$;
 revoke all on function public._pedido_take_datos(jsonb) from public, anon, authenticated;
 
 notify pgrst, 'reload schema';
+
+-- =====================================================================
+-- PARTE 44 · Cargar reservas a mano desde update.terrysburgers.com
+-- ---------------------------------------------------------------------
+-- chequeos_reserva_nueva(p): la usa el iPad del local (usuario de caja o admin)
+--   al tocar un día del calendario. p: {fecha, hora, personas, nombre, telefono,
+--   comentario, estado}. El teléfono es opcional (queda «sin teléfono»).
+--   A diferencia de la web, el local puede cargar en un día cerrado, lleno o sin
+--   cupo (la página avisa) y a cualquier hora; igual cuenta para el cupo.
+-- reservas.origen: 'web' o 'local'. Las del local no mandan aviso al celular,
+--   mail ni ticket impreso: las acaba de cargar alguien que está ahí. Sí entran
+--   en los recordatorios del día, el calendario y el admin.
+-- =====================================================================
+
+alter table public.reservas add column if not exists origen text not null default 'web';
+alter table public.reservas drop constraint if exists reservas_origen_check;
+alter table public.reservas add constraint reservas_origen_check check (origen in ('web', 'local'));
+
+-- Los avisos de reserva nueva, solo para las que entran por la web.
+drop trigger if exists reservas_avisar on public.reservas;
+create trigger reservas_avisar after insert on public.reservas
+  for each row when (new.origen = 'web') execute function public.web_avisar();
+drop trigger if exists reservas_mail on public.reservas;
+create trigger reservas_mail after insert on public.reservas
+  for each row when (new.origen = 'web') execute function public._mail_reserva_trg();
+
+create or replace function public.chequeos_reserva_nueva(p jsonb)
+returns jsonb language plpgsql volatile security definer set search_path = public as $$
+declare
+  hoy    date := (now() at time zone 'Europe/Madrid')::date;
+  v_f    date; v_h time; v_p int;
+  v_nom  text := public._txt(p ->> 'nombre', 80);
+  v_tel  text := coalesce(public._txt(p ->> 'telefono', 30), 'sin teléfono');
+  v_est  text := coalesce(p ->> 'estado', 'confirmada');
+  r      public.reservas;
+begin
+  if not public.premios_es_staff() then raise exception 'Sin permiso' using errcode = '42501'; end if;
+  begin
+    v_f := (p ->> 'fecha')::date; v_h := (p ->> 'hora')::time; v_p := (p ->> 'personas')::int;
+  exception when others then raise exception 'Revisá la hora y las personas' using errcode = '22023'; end;
+  if v_f is null or v_f < hoy or v_f > hoy + 365 then raise exception 'Ese día ya pasó' using errcode = '22023'; end if;
+  if v_h is null then raise exception 'Falta la hora' using errcode = '22023'; end if;
+  if v_p is null or v_p not between 1 and 30 then raise exception 'Las personas van de 1 a 30' using errcode = '22023'; end if;
+  if v_nom is null or char_length(v_nom) < 2 then raise exception 'Falta el nombre' using errcode = '22023'; end if;
+  if v_tel <> 'sin teléfono' and v_tel !~ '^[0-9 +().-]{6,30}$' then raise exception 'Revisá el teléfono' using errcode = '22023'; end if;
+  if v_est not in ('pendiente', 'confirmada') then raise exception 'Estado no válido' using errcode = '22023'; end if;
+  insert into public.reservas (fecha, hora, personas, nombre, telefono, comentario, estado, estado_por, origen, impreso_tpv)
+  values (v_f, v_h, v_p, v_nom, v_tel, public._txt(p ->> 'comentario', 500), v_est,
+          left(coalesce(auth.jwt() ->> 'email', 'caja'), 120), 'local', now())
+  returning * into r;
+  return jsonb_build_object('id', r.id, 'fecha', r.fecha, 'hora', to_char(r.hora, 'HH24:MI'), 'personas', r.personas,
+    'nombre', r.nombre, 'telefono', r.telefono, 'comentario', r.comentario, 'estado', r.estado, 'codigo', r.codigo);
+end $$;
+revoke execute on function public.chequeos_reserva_nueva(jsonb) from public, anon;
+grant  execute on function public.chequeos_reserva_nueva(jsonb) to authenticated;
+
+notify pgrst, 'reload schema';
+
