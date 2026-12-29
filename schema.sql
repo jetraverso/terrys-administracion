@@ -6105,3 +6105,135 @@ grant  execute on function public.chequeos_reserva_nueva(jsonb) to authenticated
 
 notify pgrst, 'reload schema';
 
+
+-- =====================================================================
+-- PARTE 45 · Visitas de la web, anónimas y sin cookies
+-- ---------------------------------------------------------------------
+-- web_visitas: una fila por cada vez que se abre una página (inicio, pedido o
+--   terraza). NO guarda IP, nombre, teléfono, navegador ni nada que sirva para
+--   reconocer a alguien: el id se inventa al abrir la página y se pierde al
+--   cerrarla. Por eso cuenta visitas, no personas: quien entra dos veces suma dos.
+-- web_visita(p): la llama la web (visitas.js) al entrar, al salir y al reservar
+--   o pedir. Valida todo, no devuelve nada y tiene un tope por día.
+-- visitas_datos(desde, hasta): el resumen de Administración → Visitas (solo admin).
+-- Se borran solas a los 13 meses.
+-- =====================================================================
+
+create table if not exists public.web_visitas (
+  id          uuid primary key,
+  creada      timestamptz not null default now(),
+  dia         date not null default (now() at time zone 'Europe/Madrid')::date,
+  pagina      text not null check (pagina in ('inicio', 'pedido', 'terraza')),
+  origen      text not null default 'directo' check (char_length(origen) <= 60),
+  campana     text check (char_length(campana) <= 40),
+  dispositivo text not null check (dispositivo in ('celular', 'tablet', 'compu')),
+  idioma      text check (idioma ~ '^[a-z]{2}$'),
+  segundos    int not null default 0,
+  secciones   jsonb not null default '{}'::jsonb,   -- {"carta": 12} segundos a la vista
+  ultima      text,                                  -- última sección que miró
+  eventos     jsonb not null default '{}'::jsonb    -- {"reservar": 1, "reserva": 1} toques e hitos
+);
+create index if not exists web_visitas_dia on public.web_visitas (dia);
+alter table public.web_visitas enable row level security;
+revoke all on public.web_visitas from anon, authenticated;
+
+-- Deja solo claves cortas con números razonables (hasta 40).
+create or replace function public._visita_nums(j jsonb, tope int)
+returns jsonb language sql immutable set search_path = public as $$
+  select coalesce(jsonb_object_agg(key, least(tope, greatest(0, value::numeric))::int), '{}'::jsonb)
+    from (select key, value from jsonb_each_text(case when jsonb_typeof(j) = 'object' then j else '{}'::jsonb end)
+           where key ~ '^[a-z0-9:_-]{1,30}$' and value ~ '^[0-9]{1,6}$' order by key limit 40) x;
+$$;
+revoke all on function public._visita_nums(jsonb, int) from public, anon, authenticated;
+
+create or replace function public.web_visita(p jsonb)
+returns void
+language plpgsql
+volatile
+security definer
+set search_path = public
+as $$
+declare v_id uuid; v_hoy date := (now() at time zone 'Europe/Madrid')::date;
+begin
+  if p is null or pg_column_size(p) > 4000 or coalesce(p ->> 'id', '') !~ '^[0-9a-f-]{36}$' then return; end if;
+  v_id := (p ->> 'id')::uuid;
+  update public.web_visitas set
+      segundos  = greatest(segundos, case when p ->> 'seg' ~ '^[0-9]{1,5}$' then least(7200, (p ->> 'seg')::int) else 0 end),
+      secciones = secciones || public._visita_nums(p -> 'sec', 7200),
+      eventos   = eventos   || public._visita_nums(p -> 'ev', 99),
+      ultima    = case when p ->> 'ult' ~ '^[a-z0-9:_-]{1,30}$' then p ->> 'ult' else ultima end
+    where id = v_id and creada > now() - interval '6 hours';
+  if found then return; end if;
+  if p ->> 'pag' not in ('inicio', 'pedido', 'terraza') or p ->> 'pag' is null
+     or (select count(*) from public.web_visitas where dia = v_hoy) >= 5000 then return; end if;
+  insert into public.web_visitas (id, pagina, origen, campana, dispositivo, idioma, segundos, secciones, ultima, eventos)
+  values (v_id, p ->> 'pag',
+    coalesce(nullif(left(regexp_replace(lower(coalesce(p ->> 'ori', '')), '[^a-z0-9.-]', '', 'g'), 60), ''), 'directo'),
+    nullif(left(regexp_replace(lower(coalesce(p ->> 'cam', '')), '[^a-z0-9._-]', '', 'g'), 40), ''),
+    case when p ->> 'dis' in ('celular', 'tablet', 'compu') then p ->> 'dis' else 'compu' end,
+    case when p ->> 'idi' ~ '^[a-z]{2}$' then p ->> 'idi' end,
+    case when p ->> 'seg' ~ '^[0-9]{1,5}$' then least(7200, (p ->> 'seg')::int) else 0 end,
+    public._visita_nums(p -> 'sec', 7200),
+    case when p ->> 'ult' ~ '^[a-z0-9:_-]{1,30}$' then p ->> 'ult' end,
+    public._visita_nums(p -> 'ev', 99))
+  on conflict (id) do nothing;
+exception when others then return;   -- contar visitas nunca molesta a la página
+end;
+$$;
+revoke all on function public.web_visita(jsonb) from public;
+grant execute on function public.web_visita(jsonb) to anon, authenticated;
+
+create or replace function public.visitas_datos(p_desde date, p_hasta date)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+declare r jsonb; v_n int := p_hasta - p_desde + 1;
+begin
+  if not public.es_admin() then raise exception 'sin permiso' using errcode = '42501'; end if;
+  if p_desde is null or p_hasta is null or v_n not between 1 and 400 then raise exception 'fechas inválidas' using errcode = '22023'; end if;
+  with v as materialized (select * from public.web_visitas where dia between p_desde and p_hasta),
+       i as (select * from v where pagina = 'inicio')
+  select jsonb_build_object(
+    'desde_cuando', (select min(dia) from public.web_visitas),
+    'paginas', (select coalesce(jsonb_object_agg(pagina, n), '{}') from (select pagina, count(*) n from v group by 1) x),
+    'antes', (select jsonb_build_object('inicio', count(*) filter (where pagina = 'inicio'), 'pedido', count(*) filter (where pagina = 'pedido'))
+                from public.web_visitas where dia between p_desde - v_n and p_desde - 1),
+    'mediana', (select round(percentile_cont(0.5) within group (order by segundos))::int from i),
+    'rapidas', (select count(*) from i where segundos < 10 and eventos = '{}'::jsonb),
+    'dias', (select coalesce(jsonb_object_agg(dia, n), '{}') from (select dia, count(*) n from i group by 1) x),
+    'horas', (select coalesce(jsonb_object_agg(h, n), '{}') from (select extract(hour from creada at time zone 'Europe/Madrid')::int h, count(*) n from i group by 1) x),
+    'dispositivos', (select coalesce(jsonb_object_agg(dispositivo, n), '{}') from (select dispositivo, count(*) n from i group by 1) x),
+    'idiomas', (select coalesce(jsonb_object_agg(coalesce(idioma, '?'), n), '{}') from (select idioma, count(*) n from i group by 1) x),
+    'origenes', (select coalesce(jsonb_agg(jsonb_build_object('o', origen, 'c', campana, 'n', n)), '[]') from (select origen, campana, count(*) n from i group by 1, 2 order by 3 desc limit 60) x),
+    'secciones', (select coalesce(jsonb_object_agg(k, jsonb_build_object('n', n, 'seg', seg)), '{}') from (
+        select s.key k, count(*) n, round(percentile_cont(0.5) within group (order by s.value::int))::int seg
+          from i, jsonb_each_text(i.secciones) s where s.value::int >= 2 group by 1) x),
+    'ultimas', (select coalesce(jsonb_object_agg(ultima, n), '{}') from (select ultima, count(*) n from i where ultima is not null group by 1) x),
+    'eventos', (select coalesce(jsonb_object_agg(k, n), '{}') from (select e.key k, count(*) n from i, jsonb_each_text(i.eventos) e group by 1) x),
+    'pedido', (select coalesce(jsonb_object_agg(k, n), '{}') from (select e.key k, count(*) n from v, jsonb_each_text(v.eventos) e where v.pagina = 'pedido' group by 1) x),
+    -- lo que de verdad entró en la base esos días
+    'reales', jsonb_build_object(
+      'reservas', (select count(*) from public.reservas where origen = 'web' and (creada at time zone 'Europe/Madrid')::date between p_desde and p_hasta),
+      'pedidos', (select count(*) from public.pedidos_take where mesa is null and agora_centro is null and (creado at time zone 'Europe/Madrid')::date between p_desde and p_hasta),
+      'consultas', (select count(*) from public.eventos_consultas where (creada at time zone 'Europe/Madrid')::date between p_desde and p_hasta))
+  ) into r;
+  return r;
+end;
+$$;
+revoke all on function public.visitas_datos(date, date) from public, anon;
+grant execute on function public.visitas_datos(date, date) to authenticated;
+
+-- Limpieza diaria: nada de más de 13 meses.
+do $$
+begin
+  perform cron.unschedule(jobid) from cron.job where jobname = 'terrys-limpiar-visitas';
+  perform cron.schedule('terrys-limpiar-visitas', '27 4 * * *',
+    'delete from public.web_visitas where dia < current_date - interval ''13 months''');
+end;
+$$;
+
+notify pgrst, 'reload schema';
+
