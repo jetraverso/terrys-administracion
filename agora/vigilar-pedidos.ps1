@@ -1,39 +1,57 @@
-﻿# Terry's - VIGILANTE de enviar-pedidos.ps1 (corre cada 5 minutos con una tarea programada).
-# enviar-pedidos.ps1 actualiza un "latido" (C:\ProgramData\TerrysPedidos\latido.txt) en cada vuelta.
-# Si el latido tiene mas de 10 minutos (o no existe), el script esta cortado o colgado:
-# lo cierra (si quedo colgado) y lo vuelve a arrancar. Deja una linea en enviar-pedidos.log.
-#
-#   Tarea (una sola vez, en Simbolo del sistema como administrador):
-#   schtasks /Create /TN "Terrys vigilar pedidos" /SC MINUTE /MO 5 /RL HIGHEST /F /TR "powershell -ExecutionPolicy Bypass -WindowStyle Hidden -File \"G:\Mi unidad\Terry Admin AI\Sistema Pedidos\vigilar-pedidos.ps1\""
+﻿# Terry's - VIGILANTE de enviar-pedidos.ps1 (corre cada 2 minutos, sin ventana, como SYSTEM).
+# Lo instala "Instalar vigilancia.cmd", que lo copia a C:\Program Files\TerrysPedidos.
+#   - si enviar-pedidos.ps1 no esta corriendo, arranca su tarea enseguida;
+#   - si esta corriendo pero hace mas de 5 minutos que no da senales (latido.txt), lo cierra y lo arranca.
+# Lo que hace queda en C:\ProgramData\TerrysPedidos\vigilante.log y, cuando enviar-pedidos
+# arranca, tambien en enviar-pedidos.log (lineas VIGILANTE).
 
 $ErrorActionPreference = 'Continue'
-$carpeta = Split-Path -Parent $MyInvocation.MyCommand.Path
-$script  = Join-Path $carpeta 'enviar-pedidos.ps1'
-$log     = Join-Path $carpeta 'enviar-pedidos.log'
+$tarea   = 'Terrys pedidos web a Agora'
 $dir     = Join-Path $env:ProgramData 'TerrysPedidos'
 $latido  = Join-Path $dir 'latido.txt'
-$ultimo  = Join-Path $dir 'ultimo-reinicio.txt'
-$tarea   = 'Terrys pedidos web a Agora'
-$minutos = 10
+$caido   = Join-Path $dir 'caido.txt'          # existe mientras dura una caida: se anota una sola vez
+$log     = Join-Path $dir 'vigilante.log'
+$notas   = Join-Path $dir 'vigilante-notas.txt'
+$minutos = 5
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
-function Anotar($t) { try { Add-Content -Path $log -Value ('{0}  VIGILANTE: {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $t) -Encoding UTF8 } catch {} }
 
-# latido reciente = anda bien
-if ((Test-Path $latido) -and ((Get-Date) - (Get-Item $latido).LastWriteTime).TotalMinutes -lt $minutos) { exit 0 }
-# recien reiniciado: darle tiempo a arrancar (y no reiniciarlo en bucle)
-if ((Test-Path $ultimo) -and ((Get-Date) - (Get-Item $ultimo).LastWriteTime).TotalMinutes -lt $minutos) { exit 0 }
+function Anotar($t) {
+  $l = '{0}  VIGILANTE: {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $t
+  try {
+    if ((Test-Path $log) -and (Get-Item $log).Length -gt 500KB) { Move-Item $log ($log + '.anterior') -Force }
+    Add-Content -Path $log -Value $l -Encoding UTF8
+    Add-Content -Path $notas -Value $l -Encoding UTF8
+  } catch {}
+}
 
-$desde = if (Test-Path $latido) { 'sin responder desde las ' + (Get-Item $latido).LastWriteTime.ToString('dd/MM HH:mm') } else { 'no estaba corriendo' }
-$procs = @(Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" -ErrorAction SilentlyContinue |
-           Where-Object { $_.CommandLine -like '*enviar-pedidos.ps1*' })
-foreach ($p in $procs) { try { Stop-Process -Id $p.ProcessId -Force -ErrorAction Stop } catch {} }
-if ($procs.Count) { Start-Sleep -Seconds 3 }
+try {
+  $procs = @(Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" -ErrorAction Stop |
+             Where-Object { $_.CommandLine -like '*enviar-pedidos.ps1*' })
+} catch { Anotar "no se pudieron ver los programas abiertos: $($_.Exception.Message)"; exit 1 }
 
-Set-Content -Path $ultimo -Value (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') -Encoding ASCII
-& schtasks.exe /Run /TN $tarea 2>&1 | Out-Null
-if ($LASTEXITCODE -eq 0) {
-  Anotar "enviar-pedidos $desde$(if ($procs.Count) { ' (estaba colgado, se cerro)' }); se reinicio con la tarea."
+$motivo = $null
+if (-not $procs.Count) {
+  $motivo = 'no estaba corriendo'
 } else {
-  Start-Process powershell.exe -WindowStyle Hidden -ArgumentList @('-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', "`"$script`"")
-  Anotar "enviar-pedidos $desde; no se encontro la tarea '$tarea', se arranco directo."
+  # senal = la ultima vuelta, o el arranque si todavia no dio ninguna
+  $senal = ($procs | Sort-Object CreationDate -Descending | Select-Object -First 1).CreationDate
+  if ((Test-Path $latido) -and (Get-Item $latido).LastWriteTime -gt $senal) { $senal = (Get-Item $latido).LastWriteTime }
+  if (((Get-Date) - $senal).TotalMinutes -ge $minutos) { $motivo = 'estaba colgado desde las ' + $senal.ToString('dd/MM HH:mm') }
+}
+if (-not $motivo) { if (Test-Path $caido) { Remove-Item $caido -Force -ErrorAction SilentlyContinue }; exit 0 }
+
+if ($procs.Count) {
+  foreach ($p in $procs) { try { Stop-Process -Id $p.ProcessId -Force -ErrorAction Stop } catch {} }
+  Start-Sleep -Seconds 3
+}
+& schtasks.exe /End /TN $tarea 2>&1 | Out-Null
+$sal = (& schtasks.exe /Run /TN $tarea 2>&1 | Out-String).Trim() -replace '\s+', ' '
+$bien = ($LASTEXITCODE -eq 0)
+
+if (-not (Test-Path $caido)) {
+  Set-Content -Path $caido -Value (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') -Encoding ASCII
+  $sesion = (Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue).UserName
+  if (-not $bien) { Anotar "enviar-pedidos $motivo y NO se pudo arrancar la tarea: $sal" }
+  elseif (-not $sesion) { Anotar "enviar-pedidos $motivo y no hay nadie con la sesion iniciada en Windows: arranca al iniciarla." }
+  else { Anotar "enviar-pedidos $motivo; se volvio a arrancar." }
 }

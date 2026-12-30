@@ -6300,3 +6300,104 @@ select exists (select 1 from cron.job where jobname = 'terrys-borrar-datos-viejo
        (select count(*) from public.eventos_consultas
          where greatest((creada at time zone 'Europe/Madrid')::date, fecha) < (now() at time zone 'Europe/Madrid')::date - interval '12 months'
            and nombre <> 'Datos borrados') as consultas_a_limpiar;
+
+-- =====================================================================
+-- PARTE 47 · Aviso al celular si el TPV deja de mirar los pedidos
+-- El programa del TPV (enviar-pedidos.ps1) consulta a Supabase cada pocos segundos y deja la
+-- hora en integraciones.ultimo_uso. Una tarea de Supabase la mira cada 2 minutos: si pasaron
+-- 4 minutos sin noticias manda un aviso por ntfy. No depende del TPV: avisa aunque esté
+-- apagado, sin internet o con el programa cortado.
+--   · Cuándo: desde 1 hora antes de abrir hasta el cierre de cada turno (16:00 y 23:30), salvo
+--     turnos marcados «cerrado» en el calendario. Fuera de eso, entre las 9:00 y las 24:00,
+--     solo si entró un pedido que el TPV todavía no vio.
+--   · Repite cada 10 minutos mientras siga caído, y enseguida si entra otro pedido.
+--   · Cuando vuelve, avisa que ya anda.
+-- =====================================================================
+
+create table if not exists public.tpv_vigia (
+  id       int primary key default 1 check (id = 1),
+  revisado timestamptz,            -- última pasada de la tarea
+  avisado  timestamptz,            -- último aviso de la caída en curso (null = todo bien)
+  pedidos  int not null default 0  -- pedidos sin atender que decía ese aviso
+);
+insert into public.tpv_vigia (id) values (1) on conflict (id) do nothing;
+alter table public.tpv_vigia enable row level security;
+revoke all on public.tpv_vigia from public, anon, authenticated;
+
+-- p_ahora existe para poder probarla con otra hora.
+create or replace function public._vigilar_tpv(p_ahora timestamptz default now())
+returns text
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  a       public.web_avisos;
+  v       public.tpv_vigia;
+  v_uso   timestamptz;
+  v_loc   timestamp := p_ahora at time zone 'Europe/Madrid';
+  v_hoy   date := v_loc::date;
+  v_hora  time := v_loc::time;
+  v_med   text; v_noc text;
+  v_turno boolean;
+  v_ped   int;
+begin
+  update public.tpv_vigia set revisado = now() where id = 1 returning * into v;
+  select * into a from public.web_avisos where id = 1;
+  if a.ntfy_tema is null then return 'sin avisos al celular'; end if;
+  select ultimo_uso into v_uso from public.integraciones where nombre = 'agora';
+  if v_uso is null then return 'el TPV nunca se conectó'; end if;
+
+  if v_uso > p_ahora - interval '4 minutes' then
+    if v.avisado is not null then
+      update public.tpv_vigia set avisado = null, pedidos = 0 where id = 1;
+      perform public._aviso_ntfy(a.ntfy_tema, 'El TPV volvió a funcionar',
+        'Los pedidos de la web entran otra vez.', 'white_check_mark', 3);
+      return 'volvió';
+    end if;
+    return 'bien';
+  end if;
+
+  select mediodia, noche into v_med, v_noc from public.reservas_dias where dia = v_hoy;
+  v_turno := (v_hora >= a.abre_mediodia - interval '1 hour' and v_hora < time '16:00' and coalesce(v_med, 'abierto') <> 'cerrado')
+          or (v_hora >= a.abre_noche    - interval '1 hour' and v_hora < time '23:30' and coalesce(v_noc, 'abierto') <> 'cerrado');
+  select count(*) into v_ped from public.pedidos_take
+   where creado > v_uso and creado <= p_ahora and estado <> 'cancelado';
+
+  if not v_turno and not (v_ped > 0 and v_hora >= time '09:00') then return 'caído, fuera de horario'; end if;
+  if v.avisado is not null and v.avisado > p_ahora - interval '10 minutes' and v_ped <= v.pedidos then
+    return 'caído, ya avisado';
+  end if;
+
+  update public.tpv_vigia set avisado = p_ahora, pedidos = v_ped where id = 1;
+  perform public._aviso_ntfy(a.ntfy_tema,
+    case when v_ped > 0 then 'HAY ' || v_ped || case when v_ped = 1 then ' PEDIDO' else ' PEDIDOS' end || ' SIN ATENDER · el TPV no responde'
+         else 'El TPV no está recibiendo pedidos' end,
+    'Sin noticias desde el ' || to_char(v_uso at time zone 'Europe/Madrid', 'DD/MM') || ' a las '
+      || to_char(v_uso at time zone 'Europe/Madrid', 'HH24:MI')
+      || '. Los pedidos de la web no llegan a Ágora ni se imprimen.' || E'\n'
+      || 'Mirá que el TPV esté prendido, con la sesión iniciada y con internet.',
+    'rotating_light', 5);
+  return 'avisado';
+exception when others then
+  raise warning 'vigilar TPV: %', sqlerrm;
+  return 'error: ' || sqlerrm;
+end;
+$$;
+revoke all on function public._vigilar_tpv(timestamptz) from public, anon, authenticated;
+
+do $$
+begin
+  perform cron.unschedule(jobid) from cron.job where jobname = 'terrys-vigilar-tpv';
+  perform cron.schedule('terrys-vigilar-tpv', '*/2 * * * *', 'select public._vigilar_tpv()');
+end;
+$$;
+
+-- Prueba: al correr esta parte tiene que llegar este aviso al celular.
+select public._aviso_ntfy(ntfy_tema, 'Vigilancia del TPV activada',
+         'Si el TPV deja de recibir los pedidos de la web, te llega un aviso como este.', 'eyes', 3)
+  from public.web_avisos where id = 1 and ntfy_tema is not null;
+
+-- Comprobación: «programada» = true, y «ultima_vez_tpv» tiene que ser de hace unos segundos.
+select exists (select 1 from cron.job where jobname = 'terrys-vigilar-tpv' and active) as programada,
+       (select to_char(ultimo_uso at time zone 'Europe/Madrid', 'DD/MM HH24:MI:SS') from public.integraciones where nombre = 'agora') as ultima_vez_tpv;

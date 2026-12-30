@@ -54,11 +54,11 @@ Puesta en marcha (una vez):
 2. En Ágora crear el cliente «WEB» y poner su número en `clienteId` de `pedidos-agora.json`.
 3. Probar sin mandar nada: `powershell -ExecutionPolicy Bypass -File .\enviar-pedidos.ps1 -Simular` (deja `exploracion\simulado-pedido-N.json`).
 4. Probar una vuelta de verdad: `... -File .\enviar-pedidos.ps1 -UnaVez`.
-5. Que arranque solo al iniciar sesión en el TPV (PowerShell como administrador):
-   ```powershell
-   schtasks /Create /TN "Terrys pedidos web a Agora" /SC ONLOGON /DELAY 0001:00 /RL HIGHEST /F /TR "powershell -ExecutionPolicy Bypass -WindowStyle Hidden -File \"G:\Mi unidad\Terry Admin AI\Sistema Pedidos\enviar-pedidos.ps1\""
-   ```
-   (`/DELAY` deja tiempo a que Google Drive monte la unidad G:.) Para frenarlo: `schtasks /End /TN "Terrys pedidos web a Agora"`.
+5. Que quede siempre corriendo: en el TPV, doble clic en `Instalar vigilancia.cmd` (carpeta del Drive) y aceptar el permiso. Hace dos tareas:
+   - «Terrys pedidos web a Agora»: arranca al iniciar sesión, a las 11:45 y a las 18:45, **sin límite de tiempo** (creada con `schtasks` queda con el límite de 3 días de Windows, que la cortaba cada 72 h).
+   - «Terrys vigilar pedidos»: cada 2 minutos `vigilar-pedidos.ps1` (copiado a `C:\Program Files\TerrysPedidos`, corre como SYSTEM y sin ventana) la vuelve a arrancar si se cortó, o si lleva 5 minutos sin dar señales. Registro en `C:\ProgramData\TerrysPedidos\vigilante.log` y líneas `VIGILANTE` en `enviar-pedidos.log`.
+
+   Para frenar los pedidos hay que deshabilitar primero «Terrys vigilar pedidos». Si cambia `vigilar-pedidos.ps1`, volver a correr el instalador. Además Supabase avisa por ntfy si el TPV pasa 4 minutos sin consultar (parte 47).
 
 Scripts de exploración que se usaron para armar esto (solo para diagnóstico): `explorar-api.ps1`, `buscar-pedidos.ps1`, `probar-import.ps1`, `estados-pedido.ps1`, `probar-pedido.ps1`.
 

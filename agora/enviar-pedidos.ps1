@@ -704,6 +704,14 @@ function Vuelta {
 Escribir "enviar-pedidos arranca (cada $cada s en horario, $cadaFuera s fuera$(if ($Simular) { ', SIMULANDO' }))."
 $latido = Join-Path $env:ProgramData 'TerrysPedidos\latido.txt'
 try { New-Item -ItemType Directory -Force -Path (Split-Path $latido) | Out-Null } catch {}
+# lo que anoto el vigilante mientras esto no andaba (no puede escribir en el Drive)
+$notasVigia = Join-Path $env:ProgramData 'TerrysPedidos\vigilante-notas.txt'
+try {
+  if (Test-Path $notasVigia) {
+    foreach ($n in @(Get-Content $notasVigia -Encoding UTF8)) { if ($n) { Add-Content -Path $log -Value $n -Encoding UTF8 } }
+    Remove-Item $notasVigia -Force
+  }
+} catch {}
 $comprobantesHechos = @{}
 $errImprimir = $null
 $fallas = 0
