@@ -6237,3 +6237,66 @@ $$;
 
 notify pgrst, 'reload schema';
 
+
+-- =====================================================================
+-- Parte 46 · A los 12 meses se borran los datos personales de las reservas
+-- y de las consultas de eventos (2026-12-30)
+-- Queda lo que sirve para las cuentas del local: día, hora, cantidad de
+-- personas, estado y de dónde vino. Se borran nombre, teléfono, email,
+-- comentario, nota interna y el código para cancelar.
+-- Corre sola todas las noches. Lo borrado no se puede recuperar.
+-- Se puede correr más de una vez.
+-- =====================================================================
+
+create or replace function public._borrar_datos_viejos()
+returns jsonb
+language plpgsql
+volatile
+security definer
+set search_path = public
+as $$
+declare
+  v_corte date := ((now() at time zone 'Europe/Madrid')::date - interval '12 months')::date;
+  v_res int; v_con int;
+begin
+  -- Los 12 meses de una reserva cuentan desde el día de la mesa.
+  update public.reservas
+     set nombre = 'Datos borrados', telefono = 'sin teléfono', email = null,
+         comentario = null, nota = null, codigo = null
+   where fecha < v_corte and nombre <> 'Datos borrados';
+  get diagnostics v_res = row_count;
+
+  -- El asunto del aviso por mail al local puede llevar el nombre.
+  update public.mails_enviados m
+     set asunto = null
+    from public.reservas r
+   where m.reserva_id = r.id and r.fecha < v_corte and m.asunto is not null;
+
+  -- Los de una consulta, desde que se hizo o desde el día del evento, lo que sea más tarde.
+  update public.eventos_consultas
+     set nombre = 'Datos borrados', telefono = 'sin teléfono', email = null,
+         mensaje = null, nota = null
+   where greatest((creada at time zone 'Europe/Madrid')::date, fecha) < v_corte
+     and nombre <> 'Datos borrados';
+  get diagnostics v_con = row_count;
+
+  return jsonb_build_object('reservas', v_res, 'consultas', v_con);
+end;
+$$;
+revoke all on function public._borrar_datos_viejos() from public, anon, authenticated;
+
+do $$
+begin
+  perform cron.unschedule(jobid) from cron.job where jobname = 'terrys-borrar-datos-viejos';
+  perform cron.schedule('terrys-borrar-datos-viejos', '37 4 * * *', 'select public._borrar_datos_viejos()');
+end;
+$$;
+
+-- Comprobación: «programada» tiene que dar true. Las otras dos dicen a cuántas les toca hoy
+-- (se borran esta noche; lo normal ahora es 0 y 0).
+select exists (select 1 from cron.job where jobname = 'terrys-borrar-datos-viejos' and active) as programada,
+       (select count(*) from public.reservas
+         where fecha < (now() at time zone 'Europe/Madrid')::date - interval '12 months' and nombre <> 'Datos borrados') as reservas_a_limpiar,
+       (select count(*) from public.eventos_consultas
+         where greatest((creada at time zone 'Europe/Madrid')::date, fecha) < (now() at time zone 'Europe/Madrid')::date - interval '12 months'
+           and nombre <> 'Datos borrados') as consultas_a_limpiar;
