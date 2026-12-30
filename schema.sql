@@ -6401,3 +6401,94 @@ select public._aviso_ntfy(ntfy_tema, 'Vigilancia del TPV activada',
 -- Comprobación: «programada» = true, y «ultima_vez_tpv» tiene que ser de hace unos segundos.
 select exists (select 1 from cron.job where jobname = 'terrys-vigilar-tpv' and active) as programada,
        (select to_char(ultimo_uso at time zone 'Europe/Madrid', 'DD/MM HH24:MI:SS') from public.integraciones where nombre = 'agora') as ultima_vez_tpv;
+
+
+-- =====================================================================
+-- PARTE 48 · Visitas: Eventos y Trabajá con nosotros en su propia página
+-- ---------------------------------------------------------------------
+-- Eventos y Trabajá con nosotros salieron de la portada. Se cuentan aparte, sin
+-- sumar visitas a la portada; en Administración → Visitas siguen apareciendo en
+-- «Qué miran» y «Qué tocan». Se puede correr más de una vez.
+-- =====================================================================
+alter table public.web_visitas drop constraint if exists web_visitas_pagina_check;
+alter table public.web_visitas add constraint web_visitas_pagina_check
+  check (pagina in ('inicio', 'pedido', 'terraza', 'eventos', 'trabaja'));
+
+create or replace function public.web_visita(p jsonb)
+returns void
+language plpgsql
+volatile
+security definer
+set search_path = public
+as $$
+declare v_id uuid; v_hoy date := (now() at time zone 'Europe/Madrid')::date;
+begin
+  if p is null or pg_column_size(p) > 4000 or coalesce(p ->> 'id', '') !~ '^[0-9a-f-]{36}$' then return; end if;
+  v_id := (p ->> 'id')::uuid;
+  update public.web_visitas set
+      segundos  = greatest(segundos, case when p ->> 'seg' ~ '^[0-9]{1,5}$' then least(7200, (p ->> 'seg')::int) else 0 end),
+      secciones = secciones || public._visita_nums(p -> 'sec', 7200),
+      eventos   = eventos   || public._visita_nums(p -> 'ev', 99),
+      ultima    = case when p ->> 'ult' ~ '^[a-z0-9:_-]{1,30}$' then p ->> 'ult' else ultima end
+    where id = v_id and creada > now() - interval '6 hours';
+  if found then return; end if;
+  if p ->> 'pag' not in ('inicio', 'pedido', 'terraza', 'eventos', 'trabaja') or p ->> 'pag' is null
+     or (select count(*) from public.web_visitas where dia = v_hoy) >= 5000 then return; end if;
+  insert into public.web_visitas (id, pagina, origen, campana, dispositivo, idioma, segundos, secciones, ultima, eventos)
+  values (v_id, p ->> 'pag',
+    coalesce(nullif(left(regexp_replace(lower(coalesce(p ->> 'ori', '')), '[^a-z0-9.-]', '', 'g'), 60), ''), 'directo'),
+    nullif(left(regexp_replace(lower(coalesce(p ->> 'cam', '')), '[^a-z0-9._-]', '', 'g'), 40), ''),
+    case when p ->> 'dis' in ('celular', 'tablet', 'compu') then p ->> 'dis' else 'compu' end,
+    case when p ->> 'idi' ~ '^[a-z]{2}$' then p ->> 'idi' end,
+    case when p ->> 'seg' ~ '^[0-9]{1,5}$' then least(7200, (p ->> 'seg')::int) else 0 end,
+    public._visita_nums(p -> 'sec', 7200),
+    case when p ->> 'ult' ~ '^[a-z0-9:_-]{1,30}$' then p ->> 'ult' end,
+    public._visita_nums(p -> 'ev', 99))
+  on conflict (id) do nothing;
+exception when others then return;   -- contar visitas nunca molesta a la página
+end;
+$$;
+
+create or replace function public.visitas_datos(p_desde date, p_hasta date)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+declare r jsonb; v_n int := p_hasta - p_desde + 1;
+begin
+  if not public.es_admin() then raise exception 'sin permiso' using errcode = '42501'; end if;
+  if p_desde is null or p_hasta is null or v_n not between 1 and 400 then raise exception 'fechas inválidas' using errcode = '22023'; end if;
+  with v as materialized (select * from public.web_visitas where dia between p_desde and p_hasta),
+       i as (select * from v where pagina = 'inicio'),
+       w as (select * from v where pagina in ('inicio', 'eventos', 'trabaja'))   -- secciones y toques: también las páginas que salieron de la portada
+  select jsonb_build_object(
+    'desde_cuando', (select min(dia) from public.web_visitas),
+    'paginas', (select coalesce(jsonb_object_agg(pagina, n), '{}') from (select pagina, count(*) n from v group by 1) x),
+    'antes', (select jsonb_build_object('inicio', count(*) filter (where pagina = 'inicio'), 'pedido', count(*) filter (where pagina = 'pedido'))
+                from public.web_visitas where dia between p_desde - v_n and p_desde - 1),
+    'mediana', (select round(percentile_cont(0.5) within group (order by segundos))::int from i),
+    'rapidas', (select count(*) from i where segundos < 10 and eventos = '{}'::jsonb),
+    'dias', (select coalesce(jsonb_object_agg(dia, n), '{}') from (select dia, count(*) n from i group by 1) x),
+    'horas', (select coalesce(jsonb_object_agg(h, n), '{}') from (select extract(hour from creada at time zone 'Europe/Madrid')::int h, count(*) n from i group by 1) x),
+    'dispositivos', (select coalesce(jsonb_object_agg(dispositivo, n), '{}') from (select dispositivo, count(*) n from i group by 1) x),
+    'idiomas', (select coalesce(jsonb_object_agg(coalesce(idioma, '?'), n), '{}') from (select idioma, count(*) n from i group by 1) x),
+    'origenes', (select coalesce(jsonb_agg(jsonb_build_object('o', origen, 'c', campana, 'n', n)), '[]') from (select origen, campana, count(*) n from i group by 1, 2 order by 3 desc limit 60) x),
+    'secciones', (select coalesce(jsonb_object_agg(k, jsonb_build_object('n', n, 'seg', seg)), '{}') from (
+        select s.key k, count(*) n, round(percentile_cont(0.5) within group (order by s.value::int))::int seg
+          from w, jsonb_each_text(w.secciones) s where s.value::int >= 2 group by 1) x),
+    'ultimas', (select coalesce(jsonb_object_agg(ultima, n), '{}') from (select ultima, count(*) n from i where ultima is not null group by 1) x),
+    'eventos', (select coalesce(jsonb_object_agg(k, n), '{}') from (select e.key k, count(*) n from w, jsonb_each_text(w.eventos) e group by 1) x),
+    'pedido', (select coalesce(jsonb_object_agg(k, n), '{}') from (select e.key k, count(*) n from v, jsonb_each_text(v.eventos) e where v.pagina = 'pedido' group by 1) x),
+    -- lo que de verdad entró en la base esos días
+    'reales', jsonb_build_object(
+      'reservas', (select count(*) from public.reservas where origen = 'web' and (creada at time zone 'Europe/Madrid')::date between p_desde and p_hasta),
+      'pedidos', (select count(*) from public.pedidos_take where mesa is null and agora_centro is null and (creado at time zone 'Europe/Madrid')::date between p_desde and p_hasta),
+      'consultas', (select count(*) from public.eventos_consultas where (creada at time zone 'Europe/Madrid')::date between p_desde and p_hasta))
+  ) into r;
+  return r;
+end;
+$$;
+
+notify pgrst, 'reload schema';
