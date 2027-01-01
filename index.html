@@ -543,7 +543,8 @@ button.wcal-d{cursor:pointer} button.wcal-d:hover{filter:brightness(1.18)}
 .vcol div{display:flex;align-items:flex-end;justify-content:center;border-radius:4px 4px 0 0;min-width:0} .vcol div:hover{background:var(--surface-2)}
 .vcol i{display:block;width:min(24px,78%);background:var(--s-ven);border-radius:4px 4px 0 0}
 .vcol-x{display:grid;grid-template-columns:repeat(var(--n),minmax(0,1fr));gap:2px;font-size:11px;color:var(--muted);padding-top:5px;font-variant-numeric:tabular-nums} .vcol-x span{display:flex;justify-content:center;white-space:nowrap;min-height:14px}
-.visi .panel{margin-bottom:12px} .visi .rep-grid .panel{margin-bottom:0}
+.visi .panel{margin-bottom:12px} .vcol div[data-vis-dia]{cursor:pointer} .vcol.sel div[data-vis-dia] i{opacity:.35} .vcol.sel div.on i{opacity:1;background:var(--accent,#e0b341)} .vcol.sel div.on{background:var(--surface-2)}
+.vis-dia{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:10px;padding:8px 12px;border:1px solid var(--line-2);border-radius:10px;background:var(--surface-2)} .visi .rep-grid .panel{margin-bottom:0}
 .rep-grid.tres{grid-template-columns:repeat(3,minmax(0,1fr))}
 @media (max-width:1180px){ .rep-grid.tres{grid-template-columns:repeat(2,minmax(0,1fr))} }
 @media (max-width:760px){ .rep-grid.tres{grid-template-columns:minmax(0,1fr)} }
@@ -837,7 +838,7 @@ button.wcal-d{cursor:pointer} button.wcal-d:hover{filter:brightness(1.18)}
 const SUPABASE_URL='https://cgkpklimplpedgxbgzvu.supabase.co';
 const SUPABASE_KEY='sb_publishable_yG1hrdoynoxBBYh9LX7QpA_we_bb_qC';
 
-const VERSION='3.49';
+const VERSION='3.50';
 
 /* Solapas. Para sumar otra sociedad con la misma planilla, agregá una línea
    con otro "empresa". Las solapas de otro tipo se agregan más adelante. */
@@ -2566,7 +2567,7 @@ $('reportes').addEventListener('submit',async e=>{
 });
 
 /* ---------- visitas de la web (parte 45): anónimas, sin cookies; las manda web/visitas.js ---------- */
-let visDias=30;
+let visDias=0;   // 0 = todo lo medido
 const VIS_SEC={home:'Portada',historia:'Historia',productos:'Productos',carta:'Carta',pedir:'Delivery y take away',eventos:'Eventos',trabaja:'Trabajá con nosotros',contacto:'Contacto',reservas:'Reservas'};
 const VIS_EV={reservar:'Reservar',pedido:'Hacer pedido','ver-carta':'Ver la carta','ver-eventos':'Ver eventos',glovo:'Glovo',ubereats:'Uber Eats',justeat:'Just Eat',llamar:'Llamar',mapa:'Google Maps',instagram:'Instagram',mail:'Mail',evento:'Tarjetas de eventos'};
 const VIS_IA=/chatgpt|openai|perplexity|gemini|claude\.ai|copilot|deepseek|mistral|grok/;
@@ -2584,56 +2585,96 @@ function visBarras(filas,total,vacio){
   const max=Math.max(...l.map(f=>f.n));
   return `<div class="rank">${l.map(f=>`<div class="fila"><span class="nom" title="${esc(f.k)}">${esc(f.k)}</span><span class="barra"><i class="ven" style="width:${Math.max(.5,f.n/max*100)}%"></i></span><span class="num"><b>${f.n}</b><small>${visPct(f.n,total)} %${f.extra?` · ${esc(f.extra)}`:''}</small></span></div>`).join('')}</div>`;
 }
-async function renderVisitas(){
+const VIS_PAG={inicio:'Portada',pedido:'Pedido take away',terraza:'Terraza (QR de las mesas)',eventos:'Eventos',trabaja:'Trabajá con nosotros'};
+let visDia=null, visCache=null;   // visDia: día tocado en «Visitas por día»; visCache: el período ya traído (tocar días no lo vuelve a pedir)
+async function renderVisitas(forzar){
   const tk=++repTk, cont=$('reportes');
   if(!SB){ cont.innerHTML='<div class="aviso">La solapa Visitas necesita Supabase.</div>'; return; }
   if(!cont.querySelector('.visi')) cont.innerHTML='<div class="panel"><div class="vacio">Cargando…</div></div>';
-  const hasta=hoyISO(), d0=new Date(hasta+'T12:00:00Z'); d0.setUTCDate(d0.getUTCDate()-visDias+1); const desde=d0.toISOString().slice(0,10);
-  const {data:d,error}=await sbc.rpc('visitas_datos',{p_desde:desde,p_hasta:hasta});
-  if(tk!==repTk||vista!=='visitas') return;
-  if(error){ const m=errMsg(error); cont.innerHTML=`<div class="aviso">${/visitas_datos|schema cache|does not exist/i.test(m)?'Falta correr la parte 45 en Supabase.':'No se pudieron cargar las visitas: '+esc(m)}</div>`; return; }
-  const cab=`<div class="panel"><div class="wcab"><h2>Visitas de la web</h2><div class="wseg">${[7,30,90].map(n=>`<button class="btn${visDias===n?' primary':''}" data-vis-d="${n}" aria-pressed="${visDias===n}">${n} días</button>`).join('')}<button class="btn" data-vis-act>Actualizar</button></div></div>
-    <div class="sub">Datos anónimos y sin cookies: cuentan visitas, no personas (quien entra dos veces suma dos).${d.desde_cuando&&d.desde_cuando>desde?` Se mide desde el ${esc(fechaLargaW(d.desde_cuando))}.`:''} Para no contarte a vos, abrí una vez <b>terrysburgers.com/?no-contar=1</b> en cada celular o compu.</div></div>`;
-  const ini=d.paginas.inicio||0, ped=d.paginas.pedido||0, ev=d.eventos, sec=d.secciones, pv=d.pedido;
-  if(!ini&&!ped){ cont.innerHTML=`<div class="visi">${cab}<div class="panel"><div class="vacio">Todavía no hay visitas en este período.</div></div></div>`; return; }
-  const comp=d.antes.inicio?(p=>`${p>0?'+':p<0?'−':''}${Math.abs(p)} % contra los ${visDias} días anteriores`)(Math.round((ini-d.antes.inicio)/d.antes.inicio*100)):'todavía sin período para comparar';
+  // visDias = 0 → desde que se mide (el tope de la función es 400 días)
+  const hasta=hoyISO(), d0=new Date(hasta+'T12:00:00Z'); d0.setUTCDate(d0.getUTCDate()-(visDias||400)+1); const desde=d0.toISOString().slice(0,10);
+  const clave=visDias+'|'+hasta;
+  if(forzar||!visCache||visCache.clave!==clave){
+    const {data,error}=await sbc.rpc('visitas_datos',{p_desde:desde,p_hasta:hasta});
+    if(tk!==repTk||vista!=='visitas') return;
+    if(error){ const m=errMsg(error); cont.innerHTML=`<div class="aviso">${/visitas_datos|schema cache|does not exist/i.test(m)?'Falta correr la parte 45 en Supabase.':'No se pudieron cargar las visitas: '+esc(m)}</div>`; return; }
+    visCache={clave,d:data,dias:{}};
+  }
+  const P=visCache.d;
+  if(visDia&&(visDia<desde||visDia>hasta)) visDia=null;
+  let d=P;
+  if(visDia){
+    if(!visCache.dias[visDia]||forzar){
+      const {data,error}=await sbc.rpc('visitas_datos',{p_desde:visDia,p_hasta:visDia});
+      if(tk!==repTk||vista!=='visitas') return;
+      if(error){ toast('No se pudo cargar ese día: '+errMsg(error)); visDia=null; }
+      else visCache.dias[visDia]=data;
+    }
+    if(visDia) d=visCache.dias[visDia];
+  }
+  // días del gráfico: el período elegido, sin los días de antes de que se empezara a medir
+  const ini0=!P.desde_cuando?hasta:P.desde_cuando>desde?P.desde_cuando:desde;
+  const dias=[]; for(let x=new Date(ini0+'T12:00:00Z');x.toISOString().slice(0,10)<=hasta;x.setUTCDate(x.getUTCDate()+1)) dias.push(x.toISOString().slice(0,10));
+  const nomPer=visDias?`los últimos ${visDias} días`:'todo lo medido';
+  const cab=`<div class="panel"><div class="wcab"><h2>Visitas de la web</h2><div class="wseg">${[[0,'Todo'],[7,'7 días'],[30,'30 días'],[90,'90 días']].map(([n,t])=>`<button class="btn${visDias===n?' primary':''}" data-vis-d="${n}" aria-pressed="${visDias===n}">${t}</button>`).join('')}<button class="btn" data-vis-act>Actualizar</button></div></div>
+    <div class="sub">Datos anónimos y sin cookies: cuentan visitas, no personas (quien entra dos veces suma dos).${P.desde_cuando?` Se mide desde el ${esc(fechaLargaW(P.desde_cuando))}.`:''} Tocá un día en «Visitas por día» para ver solo ese día. Para no contarte a vos, abrí una vez <b>terrysburgers.com/?no-contar=1</b> en cada celular o compu.</div>
+    ${visDia?`<div class="vis-dia"><span>Mostrando solo el <b>${esc(fechaLargaW(visDia))}</b></span><button class="btn" data-vis-dia-x>Ver ${esc(nomPer)}</button></div>`:''}</div>`;
   const tarj=(k,v,s)=>`<div class="card"><div class="k">${k}</div><div class="v">${v}</div><div class="s">${s}</div></div>`;
-  const dias=[]; for(let x=new Date(desde+'T12:00:00Z');x.toISOString().slice(0,10)<=hasta;x.setUTCDate(x.getUTCDate()+1)) dias.push(x.toISOString().slice(0,10));
-  const columnas=(l,alto)=>{ const max=Math.max(1,...l.map(c=>c.n)); return `<div class="vcol" style="--n:${l.length};height:${alto}px">${l.map(c=>`<div data-tip="${esc(c.tip)}"><i style="height:${c.n/max*100}%"></i></div>`).join('')}</div><div class="vcol-x" style="--n:${l.length}">${l.map(c=>`<span>${esc(c.lab)}</span>`).join('')}</div>`; };
-  const cada=visDias===7?1:visDias===30?5:15;
-  const porDia=dias.map((x,i)=>({n:d.dias[x]||0,lab:(dias.length-1-i)%cada===0?`${+x.slice(8)}/${+x.slice(5,7)}`:'',tip:`${fechaLargaW(x)}\n${d.dias[x]||0} visitas`}));
+  const columnas=(l,alto,sel)=>{ const max=Math.max(1,...l.map(c=>c.n)); return `<div class="vcol${sel?' sel':''}" style="--n:${l.length};height:${alto}px">${l.map(c=>`<div data-tip="${esc(c.tip)}"${c.dia?` data-vis-dia="${c.dia}" class="${c.dia===visDia?'on':''}"`:''}><i style="height:${c.n/max*100}%"></i></div>`).join('')}</div><div class="vcol-x" style="--n:${l.length}">${l.map(c=>`<span>${esc(c.lab)}</span>`).join('')}</div>`; };
+  const cada=dias.length<=10?1:dias.length<=40?5:dias.length<=120?15:30;
+  const porDia=dias.map((x,i)=>({dia:x,n:P.dias[x]||0,lab:(dias.length-1-i)%cada===0?`${+x.slice(8)}/${+x.slice(5,7)}`:'',tip:`${fechaLargaW(x)}\n${P.dias[x]||0} visitas a la portada\nTocá para ver este día`}));
+  const panelDias=`<div class="panel"><h2>Visitas por día</h2><div class="sub">Visitas a la portada. Tocá una columna para ver los datos de ese día${visDia?'; tocala de nuevo para volver al total':''}.</div>${columnas(porDia,150,!!visDia)}</div>`;
+  const ini=d.paginas.inicio||0, ped=d.paginas.pedido||0, ev=d.eventos, sec=d.secciones, pv=d.pedido;
+  const totPag=Object.values(d.paginas).reduce((a,n)=>a+n,0);
+  if(!totPag){ cont.innerHTML=`<div class="visi">${cab}${dias.length>1?panelDias:''}<div class="panel"><div class="vacio">${visDia?'Ese día no hubo visitas.':'Todavía no hay visitas en este período.'}</div></div></div>`; return; }
+  const contra=visDia?'el día anterior':`los ${visDias} días anteriores`;
+  const comp=(!visDia&&!visDias)?`${totPag} visitas contando todas las páginas`:d.antes.inicio?(p=>`${p>0?'+':p<0?'−':''}${Math.abs(p)} % contra ${contra}`)(Math.round((ini-d.antes.inicio)/d.antes.inicio*100)):`sin visitas ${visDia?'el día anterior':'en el período anterior'} para comparar`;
   const porHora=Array.from({length:24},(_,h)=>({n:d.horas[h]||0,lab:h%4===0?String(h):'',tip:`${pad(h)}:00 a ${pad(h)}:59\n${d.horas[h]||0} visitas`}));
+  // día de la semana: promedio de visitas por cada lunes, martes… del período (solo sin un día elegido)
+  let panelSem='';
+  if(!visDia&&dias.length>=7){
+    const sum=Array(7).fill(0), cnt=Array(7).fill(0), NOM=['Lunes','Martes','Miércoles','Jueves','Viernes','Sábado','Domingo'];
+    for(const x of dias){ const w=(new Date(x+'T12:00:00Z').getUTCDay()+6)%7; sum[w]+=P.dias[x]||0; cnt[w]++; }
+    const l=NOM.map((t,w)=>{ const m=cnt[w]?sum[w]/cnt[w]:0; return {n:m,lab:t.slice(0,2),tip:`${t}\n${m.toLocaleString('es-ES',{maximumFractionDigits:1})} visitas de promedio (${cnt[w]} ${t.toLowerCase()}${cnt[w]===1||/s$/.test(t)?'':'s'})`}; });
+    panelSem=`<div class="panel"><h2>Qué día de la semana entran</h2><div class="sub">Promedio de visitas a la portada por día.</div>${columnas(l,110)}</div>`;
+  }
   const org={}; for(const o of d.origenes){ const k=visOrigen(o.o)+(o.c?` · ${o.c}`:''); org[k]=(org[k]||0)+o.n; }
   const deObj=(o,nom)=>Object.entries(o).map(([k,n])=>({k:nom?nom(k):k,n})).sort((a,b)=>b.n-a.n);
   const idi=new Intl.DisplayNames(['es'],{type:'language'}), nomIdi=k=>{ try{ return k==='?'?'Sin dato':idi.of(k); }catch(_){ return k; } };
   const burg=Object.entries(ev).filter(([k])=>k.startsWith('burger:')).map(([k,n])=>({k:k.slice(7).replace(/^./,c=>c.toUpperCase()),n})).sort((a,b)=>b.n-a.n);
   const pasos=[['Abrieron la página',ped-(pv.vuelta||0)],['Fueron a elegir la hora',pv['paso:2']||0],['Vieron los productos',pv['paso:3']||0],['Llegaron al resumen',pv['paso:4']||0],['Pedido enviado',pv.enviado||0]].map(([k,n])=>({k,n}));
+  const R=d.reales, conv=ini?` · ${(R.reservas/ini*100).toLocaleString('es-ES',{maximumFractionDigits:1})} % de las visitas`:'';
   cont.innerHTML=`<div class="visi">${cab}
-    <div class="cards">${tarj('Visitas',ini,esc(comp))}${tarj('Tiempo en la web',visTiempo(d.mediana),'la mitad se queda más que esto')}${tarj('Se van enseguida',visPct(d.rapidas,ini)+' %','menos de 10 s y sin tocar nada')}${tarj('Reservas por la web',d.reales.reservas,'las que entraron de verdad')}${tarj('Pedidos take away',d.reales.pedidos,'los que entraron de verdad')}</div>
-    <div class="panel"><h2>Visitas por día</h2>${columnas(porDia,150)}</div>
+    <div class="cards">${tarj(visDia?'Visitas ese día':'Visitas',ini,esc(comp))}${tarj('Tiempo en la web',visTiempo(d.mediana),'la mitad se queda más que esto')}${tarj('Se van enseguida',visPct(d.rapidas,ini)+' %','menos de 10 s y sin tocar nada')}${tarj('Reservas por la web',R.reservas,'las que entraron de verdad'+conv)}${tarj('Pedidos take away',R.pedidos,'los que entraron de verdad')}${tarj('Consultas de eventos',R.consultas||0,'las que entraron de verdad')}</div>
+    ${dias.length>1?panelDias:''}
     <div class="rep-grid">
       <div class="panel"><h2>De la visita a la reserva</h2><div class="sub">De todas las visitas a la portada, cuántas llegaron a cada punto.</div>${visBarras([{k:'Entraron',n:ini},{k:'Vieron la carta',n:sec.carta?sec.carta.n:0},{k:'Tocaron Reservar',n:ev.reservar||0},{k:'Vieron el formulario',n:sec.reservas?sec.reservas.n:0},{k:'Reservaron',n:ev.reserva||0}],ini)}</div>
       <div class="panel"><h2>El pedido, paso a paso</h2><div class="sub">En terrysburgers.com/pedido/. Donde más baja es donde se pierden.</div>${visBarras(pasos,pasos[0].n,'Nadie abrió la página de pedidos en este período.')}</div>
+    </div>
+    <div class="rep-grid">
+      <div class="panel"><h2>Qué páginas abren</h2><div class="sub">Cada página cuenta aparte: quien entra a la portada y después a Pedido suma en las dos.</div>${visBarras(deObj(d.paginas,k=>VIS_PAG[k]||k),totPag)}</div>
+      <div class="panel"><h2>De dónde vienen</h2><div class="sub">«Directo» es quien escribe la dirección o llega desde una app que no lo informa, como WhatsApp.</div>${visBarras(deObj(org).slice(0,14),ini)}</div>
     </div>
     <div class="rep-grid">
       <div class="panel"><h2>Qué miran</h2><div class="sub">Visitas que se detuvieron en cada sección (2 s o más) y cuánto se quedan. En el orden de la página.</div>${visBarras(Object.entries(VIS_SEC).map(([k,t])=>({k:t,n:sec[k]?sec[k].n:0,extra:sec[k]?visTiempo(sec[k].seg):''})),ini)}</div>
       <div class="panel"><h2>Dónde se van</h2><div class="sub">La última sección que miraron antes de salir.</div>${visBarras(deObj(d.ultimas,k=>VIS_SEC[k]||k),ini)}</div>
     </div>
     <div class="rep-grid">
-      <div class="panel"><h2>De dónde vienen</h2><div class="sub">«Directo» es quien escribe la dirección o llega desde una app que no lo informa, como WhatsApp.</div>${visBarras(deObj(org).slice(0,14),ini)}</div>
       <div class="panel"><h2>Qué tocan</h2><div class="sub">Visitas que tocaron cada botón o link.</div>${visBarras(Object.entries(VIS_EV).map(([k,t])=>({k:t,n:ev[k]||0})).sort((a,b)=>b.n-a.n),ini,'Nadie tocó ningún botón todavía.')}</div>
-    </div>
-    <div class="rep-grid tres">
       <div class="panel"><h2>Burgers que eligen ver</h2>${visBarras(burg,ini)}</div>
+    </div>
+    <div class="rep-grid">
       <div class="panel"><h2>Aparato</h2>${visBarras(deObj(d.dispositivos,k=>({celular:'Celular',tablet:'Tablet',compu:'Computadora'})[k]||k),ini)}</div>
       <div class="panel"><h2>Idioma del navegador</h2>${visBarras(deObj(d.idiomas,k=>nomIdi(k).replace(/^./,c=>c.toUpperCase())).slice(0,8),ini)}</div>
     </div>
-    <div class="panel"><h2>A qué hora entran</h2>${columnas(porHora,110)}</div></div>`;
+    <div class="${panelSem?'rep-grid':''}"><div class="panel"><h2>A qué hora entran</h2>${columnas(porHora,110)}</div>${panelSem}</div></div>`;
 }
 $('reportes').addEventListener('click',e=>{
   if(vista!=='visitas') return;
-  const b=e.target.closest('[data-vis-d]'); if(b){ visDias=+b.dataset.visD; renderVisitas(); return; }
-  if(e.target.closest('[data-vis-act]')) renderVisitas();
+  const b=e.target.closest('[data-vis-d]'); if(b){ visDias=+b.dataset.visD; visDia=null; renderVisitas(); return; }
+  const c=e.target.closest('[data-vis-dia]'); if(c){ visDia=visDia===c.dataset.visDia?null:c.dataset.visDia; renderVisitas(); return; }
+  if(e.target.closest('[data-vis-dia-x]')){ visDia=null; renderVisitas(); return; }
+  if(e.target.closest('[data-vis-act]')) renderVisitas(true);
 });
 
 /* ---------- stock: productos, cantidades y precios de las facturas (parte 33) ---------- */
