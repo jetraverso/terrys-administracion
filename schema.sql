@@ -6668,3 +6668,51 @@ revoke all on function public.banco_agregar(text, jsonb, text) from public;
 grant execute on function public.banco_agregar(text, jsonb, text) to anon, authenticated;
 
 notify pgrst, 'reload schema';
+
+
+-- =====================================================================
+-- PARTE 49d · Los cargos del banco se cargan con Información vacía
+-- ---------------------------------------------------------------------
+-- En Información solo va el link de la factura (lo pone la tarea de facturas de Drive).
+-- Arregla además las 7 filas cargadas el 01/01/2027 desde el banco:
+--   · comisiones del TPV virtual (3130, 3131, 3132): comentario «COMISION BANCO»
+--   · TGSS (3128, 3129): Hacia «Hacienda»
+--   · todas (3126 a 3132): Información vacía
+-- =====================================================================
+create or replace function public.banco_agregar(p_token text, p jsonb, p_empresa text default 'terrys-burgers-sl')
+returns jsonb
+language plpgsql
+volatile
+security definer
+set search_path = public
+as $$
+declare v_id text := nullif(btrim(p ->> 'id'), ''); v_imp numeric(12,2); v_fecha date; v_mov bigint; ya public.banco_revisados;
+begin
+  if not public._token_valido('facturas', p_token) then raise exception 'token inválido' using errcode = '28000'; end if;
+  v_imp := round((p ->> 'importe')::numeric, 2); v_fecha := (p ->> 'fecha')::date;
+  if v_id is null or v_fecha is null or v_imp is null or v_imp <= 0 or coalesce(btrim(p ->> 'hacia'), '') = '' then
+    raise exception 'datos inválidos: hacen falta id, fecha, importe y hacia' using errcode = '22023'; end if;
+  select * into ya from public.banco_revisados where id = v_id;
+  if ya.id is not null and ya.resultado not in ('dudoso', 'faltante') then
+    return jsonb_build_object('estado', 'ya revisado', 'resultado', ya.resultado, 'mov_id', ya.mov_id);
+  end if;
+  insert into public.movimientos (empresa, fecha, egreso, detalle, tipo, desde, hacia, estado, informacion, factura, pagado, comentarios, creado_por)
+  values (p_empresa, v_fecha, v_imp, left(coalesce(p ->> 'detalle', ''), 200), left(coalesce(p ->> 'tipo', ''), 60),
+          left(coalesce(nullif(p ->> 'desde', ''), 'CAIXA'), 60), left(p ->> 'hacia', 100), 'Pendiente',
+          '', '', true, left(coalesce(p ->> 'nota', ''), 300), 'Claude (banco)')
+  returning id into v_mov;
+  insert into public.banco_revisados (id, empresa, fecha, tipo, concepto, importe, resultado, mov_id, nota)
+  values (v_id, p_empresa, v_fecha, 'cargo', left(p ->> 'concepto', 200), v_imp, 'agregado', v_mov, left(p ->> 'nota', 500))
+  on conflict (id) do update set resultado = 'agregado', mov_id = excluded.mov_id, cuando = now();
+  return jsonb_build_object('estado', 'ok', 'mov_id', v_mov);
+end;
+$$;
+
+update public.movimientos set informacion = '', actualizado_por = 'Claude (banco)'
+ where id between 3126 and 3132 and creado_por = 'Claude (banco)' and informacion like 'Banco:%';
+update public.movimientos set comentarios = 'COMISION BANCO', actualizado_por = 'Claude (banco)'
+ where id in (3130, 3131, 3132) and creado_por = 'Claude (banco)';
+update public.movimientos set hacia = 'Hacienda', actualizado_por = 'Claude (banco)'
+ where id in (3128, 3129) and creado_por = 'Claude (banco)';
+
+notify pgrst, 'reload schema';
