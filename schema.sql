@@ -6492,3 +6492,179 @@ end;
 $$;
 
 notify pgrst, 'reload schema';
+
+
+-- =====================================================================
+-- PARTE 49 · Movimientos de CaixaBank → marcar pagados en Compras
+-- ---------------------------------------------------------------------
+-- Lo usa la tarea diaria «banco-compras» de la Mac (con el mismo token que las facturas).
+-- banco_revisados: cada aviso del banco que ya se miró (no se vuelve a revisar).
+--   resultado: marcado | dudoso | faltante | ignorado | abono
+-- banco_datos(token, ids, desde, hasta): SOLO LEE. Dice qué avisos ya se revisaron y
+--   trae los gastos de Compras SIN pagar entre esas fechas, para comparar.
+-- banco_anotar(token, datos): anota un aviso. Con resultado «marcado» pone Pagado en
+--   ese gasto, pero solo si sigue sin pagar y el importe es exactamente el del banco.
+--   No borra nada. El cambio queda en el registro de cambios como «Claude (banco)».
+-- =====================================================================
+
+create table if not exists public.banco_revisados (
+  id         text primary key,                 -- id del correo del banco
+  empresa    text not null default 'terrys-burgers-sl',
+  fecha      date,
+  tipo       text,                             -- cargo | abono
+  concepto   text,
+  importe    numeric(12,2),
+  resultado  text not null check (resultado in ('marcado', 'dudoso', 'faltante', 'ignorado', 'abono')),
+  mov_id     bigint,
+  nota       text,
+  cuando     timestamptz not null default now()
+);
+alter table public.banco_revisados enable row level security;
+revoke all on public.banco_revisados from anon, authenticated;
+grant select on public.banco_revisados to authenticated;
+drop policy if exists banco_revisados_ver on public.banco_revisados;
+create policy banco_revisados_ver on public.banco_revisados for select to authenticated using (public.es_admin());
+
+create or replace function public.banco_datos(p_token text, p_ids text[], p_desde date, p_hasta date, p_empresa text default 'terrys-burgers-sl')
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+begin
+  if not public._token_valido('facturas', p_token) then raise exception 'token inválido' using errcode = '28000'; end if;
+  if p_desde is null or p_hasta is null or p_hasta - p_desde > 200 then raise exception 'fechas inválidas' using errcode = '22023'; end if;
+  return jsonb_build_object(
+    'revisados', (select coalesce(jsonb_object_agg(id, jsonb_build_object('resultado', resultado, 'mov_id', mov_id)), '{}')
+                    from public.banco_revisados where id = any(coalesce(p_ids, '{}'))),
+    'esperando', (select coalesce(jsonb_agg(jsonb_build_object('id', id, 'fecha', fecha, 'concepto', concepto, 'importe', importe, 'resultado', resultado, 'nota', nota) order by fecha), '[]')
+                    from public.banco_revisados where empresa = p_empresa and resultado in ('dudoso', 'faltante')),
+    'egresos', (select coalesce(jsonb_agg(jsonb_build_object('id', id, 'fecha', fecha, 'egreso', egreso, 'detalle', detalle, 'tipo', tipo,
+                   'desde', desde, 'hacia', hacia, 'estado', estado, 'factura', factura, 'revisar', revisar) order by fecha, id), '[]')
+                  from public.movimientos
+                 where empresa = p_empresa and not pagado and coalesce(egreso, 0) > 0 and fecha between p_desde and p_hasta));
+end;
+$$;
+revoke all on function public.banco_datos(text, text[], date, date, text) from public;
+grant execute on function public.banco_datos(text, text[], date, date, text) to anon, authenticated;
+
+-- p: {id, fecha, tipo, concepto, importe, resultado, mov_id, nota}
+create or replace function public.banco_anotar(p_token text, p jsonb, p_empresa text default 'terrys-burgers-sl')
+returns jsonb
+language plpgsql
+volatile
+security definer
+set search_path = public
+as $$
+declare v_id text := nullif(btrim(p ->> 'id'), ''); v_res text := p ->> 'resultado'; v_mov bigint; v_imp numeric(12,2);
+        ya public.banco_revisados; m public.movimientos;
+begin
+  if not public._token_valido('facturas', p_token) then raise exception 'token inválido' using errcode = '28000'; end if;
+  if v_id is null or v_res is null or v_res not in ('marcado', 'dudoso', 'faltante', 'ignorado', 'abono') then
+    raise exception 'datos inválidos' using errcode = '22023'; end if;
+  select * into ya from public.banco_revisados where id = v_id;
+  -- lo ya resuelto no se toca; lo que esperaba respuesta (dudoso / faltante) sí se puede resolver
+  if ya.id is not null and ya.resultado not in ('dudoso', 'faltante') then
+    return jsonb_build_object('estado', 'ya revisado', 'resultado', ya.resultado, 'mov_id', ya.mov_id);
+  end if;
+  v_imp := round((p ->> 'importe')::numeric, 2);
+  if v_res = 'marcado' then
+    v_mov := (p ->> 'mov_id')::bigint;
+    select * into m from public.movimientos where id = v_mov and empresa = p_empresa for update;
+    if m.id is null then return jsonb_build_object('estado', 'error', 'error', 'ese gasto no existe'); end if;
+    if m.pagado then return jsonb_build_object('estado', 'error', 'error', 'ese gasto ya estaba pagado'); end if;
+    if coalesce(m.egreso, 0) <> v_imp then return jsonb_build_object('estado', 'error', 'error', 'el importe no coincide'); end if;
+    update public.movimientos set pagado = true, actualizado_por = 'Claude (banco)' where id = v_mov;
+  end if;
+  insert into public.banco_revisados (id, empresa, fecha, tipo, concepto, importe, resultado, mov_id, nota)
+  values (v_id, p_empresa, (p ->> 'fecha')::date, p ->> 'tipo', left(p ->> 'concepto', 200), v_imp, v_res, v_mov, left(p ->> 'nota', 500))
+  on conflict (id) do update set resultado = excluded.resultado, mov_id = excluded.mov_id, nota = excluded.nota, cuando = now();
+  return jsonb_build_object('estado', 'ok', 'resultado', v_res, 'mov_id', v_mov);
+end;
+$$;
+revoke all on function public.banco_anotar(text, jsonb, text) from public;
+grant execute on function public.banco_anotar(text, jsonb, text) to anon, authenticated;
+
+notify pgrst, 'reload schema';
+
+
+-- =====================================================================
+-- PARTE 49b · banco_datos también trae los gastos YA pagados de las fechas pedidas
+-- ---------------------------------------------------------------------
+-- Sirve para distinguir «este cargo ya estaba marcado como pagado» de «este cargo
+-- no está en Compras». Solo lee, no cambia nada.
+-- =====================================================================
+create or replace function public.banco_datos(p_token text, p_ids text[], p_desde date, p_hasta date, p_empresa text default 'terrys-burgers-sl')
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+begin
+  if not public._token_valido('facturas', p_token) then raise exception 'token inválido' using errcode = '28000'; end if;
+  if p_desde is null or p_hasta is null or p_hasta - p_desde > 200 then raise exception 'fechas inválidas' using errcode = '22023'; end if;
+  return jsonb_build_object(
+    'revisados', (select coalesce(jsonb_object_agg(id, jsonb_build_object('resultado', resultado, 'mov_id', mov_id)), '{}')
+                    from public.banco_revisados where id = any(coalesce(p_ids, '{}'))),
+    'esperando', (select coalesce(jsonb_agg(jsonb_build_object('id', id, 'fecha', fecha, 'concepto', concepto, 'importe', importe, 'resultado', resultado, 'nota', nota) order by fecha), '[]')
+                    from public.banco_revisados where empresa = p_empresa and resultado in ('dudoso', 'faltante')),
+    'egresos', (select coalesce(jsonb_agg(jsonb_build_object('id', id, 'fecha', fecha, 'egreso', egreso, 'detalle', detalle, 'tipo', tipo,
+                   'desde', desde, 'hacia', hacia, 'estado', estado, 'factura', factura, 'revisar', revisar) order by fecha, id), '[]')
+                  from public.movimientos
+                 where empresa = p_empresa and not pagado and coalesce(egreso, 0) > 0 and fecha between p_desde and p_hasta),
+    'pagados', (select coalesce(jsonb_agg(jsonb_build_object('id', id, 'fecha', fecha, 'egreso', egreso, 'detalle', detalle, 'tipo', tipo,
+                   'desde', desde, 'hacia', hacia) order by fecha, id), '[]')
+                  from public.movimientos
+                 where empresa = p_empresa and pagado and coalesce(egreso, 0) > 0 and fecha between greatest(p_desde, p_hasta - 45) and p_hasta));
+end;
+$$;
+notify pgrst, 'reload schema';
+
+
+-- =====================================================================
+-- PARTE 49c · Agregar a Compras un cargo del banco que no estaba (con tu OK)
+-- ---------------------------------------------------------------------
+-- banco_agregar(token, datos): crea la fila en Compras YA PAGADA, sin factura y sin
+--   archivo, para que después la tarea de facturas de Drive la encuentre y la vincule
+--   sola (mismo importe, fecha ± 5 días). Anota el aviso del banco como «agregado».
+--   Si ese aviso ya estaba resuelto, no hace nada.
+-- datos: {id, fecha, importe, concepto, hacia, detalle, tipo, desde, nota}
+-- =====================================================================
+alter table public.banco_revisados drop constraint if exists banco_revisados_resultado_check;
+alter table public.banco_revisados add constraint banco_revisados_resultado_check
+  check (resultado in ('marcado', 'agregado', 'dudoso', 'faltante', 'ignorado', 'abono'));
+
+create or replace function public.banco_agregar(p_token text, p jsonb, p_empresa text default 'terrys-burgers-sl')
+returns jsonb
+language plpgsql
+volatile
+security definer
+set search_path = public
+as $$
+declare v_id text := nullif(btrim(p ->> 'id'), ''); v_imp numeric(12,2); v_fecha date; v_mov bigint; ya public.banco_revisados;
+begin
+  if not public._token_valido('facturas', p_token) then raise exception 'token inválido' using errcode = '28000'; end if;
+  v_imp := round((p ->> 'importe')::numeric, 2); v_fecha := (p ->> 'fecha')::date;
+  if v_id is null or v_fecha is null or v_imp is null or v_imp <= 0 or coalesce(btrim(p ->> 'hacia'), '') = '' then
+    raise exception 'datos inválidos: hacen falta id, fecha, importe y hacia' using errcode = '22023'; end if;
+  select * into ya from public.banco_revisados where id = v_id;
+  if ya.id is not null and ya.resultado not in ('dudoso', 'faltante') then
+    return jsonb_build_object('estado', 'ya revisado', 'resultado', ya.resultado, 'mov_id', ya.mov_id);
+  end if;
+  insert into public.movimientos (empresa, fecha, egreso, detalle, tipo, desde, hacia, estado, informacion, factura, pagado, comentarios, creado_por)
+  values (p_empresa, v_fecha, v_imp, left(coalesce(p ->> 'detalle', ''), 200), left(coalesce(p ->> 'tipo', ''), 60),
+          left(coalesce(nullif(p ->> 'desde', ''), 'CAIXA'), 60), left(p ->> 'hacia', 100), 'Pendiente',
+          'Banco: ' || left(coalesce(p ->> 'concepto', ''), 150), '', true, left(coalesce(p ->> 'nota', ''), 300), 'Claude (banco)')
+  returning id into v_mov;
+  insert into public.banco_revisados (id, empresa, fecha, tipo, concepto, importe, resultado, mov_id, nota)
+  values (v_id, p_empresa, v_fecha, 'cargo', left(p ->> 'concepto', 200), v_imp, 'agregado', v_mov, left(p ->> 'nota', 500))
+  on conflict (id) do update set resultado = 'agregado', mov_id = excluded.mov_id, cuando = now();
+  return jsonb_build_object('estado', 'ok', 'mov_id', v_mov);
+end;
+$$;
+revoke all on function public.banco_agregar(text, jsonb, text) from public;
+grant execute on function public.banco_agregar(text, jsonb, text) to anon, authenticated;
+
+notify pgrst, 'reload schema';

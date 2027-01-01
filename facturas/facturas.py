@@ -24,6 +24,14 @@ Detalle para la solapa Stock (ver facturas/LINEAS.md):
   python3 facturas/facturas.py catalogo [proveedor]         productos ya leídos de ese proveedor (código, nombre, categoría, unidad)
   python3 facturas/facturas.py stock [2026-11]              qué archivos del mes tienen detalle, cuáles no y los proveedores que ya existen
 
+Banco (tarea «banco-compras», parte 49):
+  python3 facturas/facturas.py banco 2026-11-01 2027-01-01 '["idCorreo", ...]'   SOLO LEE: avisos ya revisados, los que esperan
+                                                            respuesta y los gastos de Compras sin pagar entre esas fechas
+  python3 facturas/facturas.py banco-anotar '<json>'        anota un aviso {id, fecha, tipo, concepto, importe, resultado, mov_id, nota};
+                                                            resultado "marcado" pone Pagado (solo si el importe coincide exacto)
+  python3 facturas/facturas.py banco-agregar '<json>'       agrega a Compras, ya pagado, un cargo que no estaba (solo con el OK de Juan)
+                                                            {id, fecha, importe, concepto, hacia, detalle, tipo, desde, nota}
+
 La carpeta de Drive tiene que estar sincronizada en esta Mac (Google Drive para escritorio):
 el id de cada archivo se lee del atributo que le pone Drive, y con ese id se arma el link
 y se evita cargar dos veces la misma factura aunque se renombre o se mueva.
@@ -295,6 +303,18 @@ def pedir(periodo):
     print(json.dumps(rpc('pedido_crear', {'p_token': CFG['token'], 'p_periodo': periodo, 'p_empresa': CFG['empresa']}), ensure_ascii=False))
 
 
+def banco(desde, hasta, ids):
+    print(json.dumps(rpc('banco_datos', {'p_token': CFG['token'], 'p_ids': json.loads(ids), 'p_desde': desde, 'p_hasta': hasta, 'p_empresa': CFG['empresa']}), ensure_ascii=False, indent=1))
+
+
+def banco_anotar(datos):
+    print(json.dumps(rpc('banco_anotar', {'p_token': CFG['token'], 'p': json.loads(datos), 'p_empresa': CFG['empresa']}), ensure_ascii=False))
+
+
+def banco_agregar(datos):
+    print(json.dumps(rpc('banco_agregar', {'p_token': CFG['token'], 'p': json.loads(datos), 'p_empresa': CFG['empresa']}), ensure_ascii=False))
+
+
 if __name__ == '__main__':
     if len(sys.argv) >= 2 and sys.argv[1] == 'pedidos':          # pedidos pendientes del botón "Actualizar facturas"
         pedidos()
@@ -323,5 +343,11 @@ if __name__ == '__main__':
         catalogo(sys.argv[2] if len(sys.argv) > 2 else None)
     elif len(sys.argv) >= 2 and sys.argv[1] == 'stock':          # stock [2026-11]
         stock(sys.argv[2] if len(sys.argv) > 2 else None)
+    elif len(sys.argv) == 5 and sys.argv[1] == 'banco':          # banco <desde> <hasta> '<ids json>'  (solo lee)
+        banco(sys.argv[2], sys.argv[3], sys.argv[4])
+    elif len(sys.argv) == 3 and sys.argv[1] == 'banco-anotar':   # banco-anotar '<json>'
+        banco_anotar(sys.argv[2])
+    elif len(sys.argv) == 3 and sys.argv[1] == 'banco-agregar':  # banco-agregar '<json>'  (solo con el OK de Juan)
+        banco_agregar(sys.argv[2])
     else:
         sys.exit(__doc__)
